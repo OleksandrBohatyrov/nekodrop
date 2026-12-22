@@ -40,12 +40,27 @@ Result Session::cancel_boot() {
   return fail(Result::cancelled);
 }
 
+Error Session::arm() {
+  if (phase_ != Phase::h2c_path || !config_.ready_for(power_,buffers::State::initial))
+    return Error::invalid_state;
+  return bank().arm();
+}
+
+buffers::Result Session::configure(buffers::Simulation& config, const buffers::Scenario& s) {
+  if (!held() || &config != &config_ || bus_.identity() != lenovo ||
+      (phase_ != Phase::h2c_path && phase_ != Phase::ready))
+    return buffers::Result::bad_state;
+  const auto profile = phase_ == Phase::ready ? buffers::single_channel() : buffers::download();
+  return config.apply_in_phase(profile,s,power::Phase::bound);
+}
+
 Result Session::poll(Sample s) {
   if (phase_ != Phase::h2c_path && phase_ != Phase::fwdl_path && phase_ != Phase::init)
     return Result::bad_state;
   if (bus_.identity() != lenovo) return fail(Result::lost);
   if (!config_.ready_for(power_,buffers::State::download_ready) ||
-      power_.phase() != power::Phase::on) return fail(Result::dependency);
+      power_.phase() != (held() ? power::Phase::bound : power::Phase::on))
+    return fail(Result::dependency);
 
   // The supplied byte appears after delay_us and then stays constant.
   constexpr unsigned limit = 400000;
@@ -75,7 +90,7 @@ Result Session::activate(unsigned depth) {
   if (phase_ != Phase::ready) return Result::bad_state;
   if (bus_.identity() != lenovo) return fail(Result::lost);
   if (!config_.ready_for(power_)) return Result::dependency;
-  if (bank_.open(depth,0,rings::dual()) != rings::Status::ok) return Result::dependency;
+  if (pages_.open(depth) != rings::Status::ok) return Result::dependency;
   phase_ = Phase::active;
   return Result::ok;
 }
@@ -98,7 +113,7 @@ std::variant<Packet,Result> Session::send(Command cmd, std::span<const uint8_t> 
   if (!header) return Result::malformed;
   if (pending_[next_]) return Result::busy;
   std::vector<uint8_t> payload(data.begin(),data.end());
-  auto bd = bank_.submit(12,32 + static_cast<unsigned>(data.size()));
+  auto bd = bank().submit(12,32 + static_cast<unsigned>(data.size()));
   if (auto error = std::get_if<rings::Status>(&bd))
     return *error == rings::Status::full ? Result::busy : fail(Result::dependency);
   const auto& item = std::get<rings::Item>(bd);
@@ -123,7 +138,7 @@ Result Session::reclaim(Request key) {
   if (auto r = check(); r != Result::ok) return r;
   auto& p = pending_[key.seq];
   if (!p || p->request != key || p->reclaimed ||
-      bank_.consume(key.ticket) != rings::Status::ok) return Result::stale;
+      bank().consume(key.ticket) != rings::Status::ok) return Result::stale;
   p->reclaimed = true;
   retire(key.seq);
   return Result::ok;
@@ -182,8 +197,9 @@ Result Session::advance(unsigned us) {
 Result Session::shutdown() {
   if (phase_ == Phase::closed) return Result::ok;
   if (phase_ == Phase::quarantined) return Result::shutdown_failed;
-  if (!bank_.held()) return Result::bad_state;
-  if (bank_.shutdown() != Error::none) {
+  if (!held()) return Result::bad_state;
+  stop_error_ = pages_.shutdown();
+  if (stop_error_ != Error::none) {
     phase_ = Phase::quarantined;
     return Result::shutdown_failed;
   }

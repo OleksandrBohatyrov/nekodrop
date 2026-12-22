@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
-#include "rings.h"
+#include "txwd.h"
 
+namespace axlab::bringup { class Cycle; }
 namespace axlab::mailbox {
 struct Command {
   unsigned cls, function;
@@ -57,7 +58,7 @@ struct Counts {
 class Session {
 public:
   Session(MockPcie& bus, power::Model& power, const buffers::Simulation& config)
-      : bus_(bus), power_(power), config_(config), bank_(bus,power,config) {}
+      : bus_(bus), power_(power), config_(config), pages_(bus,power,config) {}
   Result poll(Sample sample);
   Result cancel_boot();
   Result activate(unsigned depth);
@@ -73,15 +74,20 @@ public:
   const auto& counts() const { return counts_; }
   std::optional<Pending> pending(uint8_t seq) const { return pending_[seq]; }
   uint64_t time_us() const { return now_; }
-  bool held() const { return bank_.held(); }
+  bool held() const { return pages_.held(); }
 private:
+  friend class bringup::Cycle;
+  Error arm();
+  buffers::Result configure(buffers::Simulation&, const buffers::Scenario&);
+  rings::Bank& bank() { return pages_.bank_; }
   Result check();
   Result fail(Result why);
   void retire(uint8_t seq);
   MockPcie& bus_;
   power::Model& power_;
   const buffers::Simulation& config_;
-  rings::Bank bank_;
+  rings::TxPages pages_;
+  Error stop_error_ = Error::none;
   Phase phase_ = Phase::h2c_path;
   uint64_t now_ = 0;
   uint8_t next_ = 0;

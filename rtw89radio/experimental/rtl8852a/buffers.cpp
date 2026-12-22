@@ -59,6 +59,10 @@ Result validate(const Profile& p) {
 }
 
 Result Simulation::apply(const Profile& p, const Scenario& s) {
+  return apply_in_phase(p,s,power::Phase::on);
+}
+
+Result Simulation::apply_in_phase(const Profile& p, const Scenario& s, power::Phase required) {
   using enum Step;
   constexpr Step boot[]{disable,clock,layout,quotas,enable,wait_wde,wait_ple,
                         stop_flow,h2c_only};
@@ -68,7 +72,7 @@ Result Simulation::apply(const Profile& p, const Scenario& s) {
   if (auto result = validate(p); result != Result::ok) return result;
   const bool first = p.mode == Mode::dlfw;
   if (state_ != (first ? State::initial : State::download_ready)) return Result::bad_state;
-  if (power_.phase() != power::Phase::on) return Result::power_unavailable;
+  if (power_.phase() != required) return Result::power_unavailable;
   if (!s.dmac_pre_enabled || (!first && !s.scc_prerequisites))
     return Result::missing_dependency;
 

@@ -2,6 +2,7 @@
 #pragma once
 #include "power.h"
 
+namespace axlab::mailbox { class Session; }
 namespace axlab::buffers {
 enum class Mode { dlfw, scc };
 struct Pool {
@@ -62,6 +63,8 @@ public:
   Result apply(const Profile&, const Scenario&);
   void discard(); // Only discard the plan, never signal hardware shutdown.
 private:
+  friend class mailbox::Session;
+  Result apply_in_phase(const Profile&, const Scenario&, power::Phase);
   const power::Model& power_;
   State state_ = State::initial;
   unsigned now_ = 0;

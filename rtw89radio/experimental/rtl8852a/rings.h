@@ -51,6 +51,9 @@ public:
   bool held() const { return dma_.holds_token(); }
 private:
   friend class TxPages;
+  friend class mailbox::Session;
+  // Early symbolic ownership for partial MAC init. No queue is usable yet.
+  Error arm() { return dma_.adopt(); }
   struct Ring {
     unsigned producer = 0, consumer = 0;
     std::vector<std::optional<Item>> slots;

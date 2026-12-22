@@ -39,17 +39,19 @@ std::optional<Report> parse_report(std::span<const uint8_t> b) {
 }
 
 Status Bank::open(unsigned depth, uint64_t base, const Layout& layout) {
-  if (dma_.state() != State::initial) return Status::inactive;
+  const bool armed = dma_.state() == State::modeled_active && !depth_;
+  if (!armed && dma_.state() != State::initial) return Status::inactive;
   if (layout != dual()) return Status::bad_layout;
   if (depth < 2 || depth > 256) return Status::bad_depth;
   if (base % 128 || base >= rtl8852a::address_limit ||
       depth * per_depth > rtl8852a::address_limit - base) return Status::address;
-  if (!config_.ready_for(power_) || power_.phase() != power::Phase::on)
+  if (!config_.ready_for(power_) ||
+      power_.phase() != (armed ? power::Phase::bound : power::Phase::on))
     return Status::dependency;
   // Allocate before binding, so allocation failure cannot strand a token.
   std::array<Ring,15> prepared{};
   for (auto& ring : prepared) ring.slots.resize(depth);
-  if (dma_.adopt() != Error::none) return Status::dependency;
+  if (!armed && dma_.adopt() != Error::none) return Status::dependency;
   rings_.swap(prepared);
   depth_ = depth;
   base_ = base;
@@ -57,7 +59,7 @@ Status Bank::open(unsigned depth, uint64_t base, const Layout& layout) {
 }
 
 bool Bank::active() const {
-  return dma_.state() == State::modeled_active && bus_.identity() == lenovo &&
+  return depth_ && dma_.state() == State::modeled_active && bus_.identity() == lenovo &&
          config_.ready_for(power_) && power_.phase() == power::Phase::bound;
 }
 
