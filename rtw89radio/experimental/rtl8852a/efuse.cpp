@@ -71,10 +71,11 @@ void calibration(Board& b, Bytes map, Bytes cap) {
     }
     const auto th = cap[thermal[i]-start];
     const auto pa = cap[bias[i]-start];
-    if (th != 0xff) p.thermal_setting = ((th & 1) << 3) | ((th & 31) >> 1);
+    if (th != 0xff)
+      p.thermal_setting = static_cast<uint8_t>(((th & 1) << 3) | ((th & 31) >> 1));
     if (pa != 0xff) {
-      p.bias_2g = pa & 15;
-      p.bias_5g = pa >> 4;
+      p.bias_2g = static_cast<uint8_t>(pa & 15);
+      p.bias_5g = static_cast<uint8_t>(pa >> 4);
     }
     p.has_erased_byte = erased(p.cck) || erased(p.mcs) || erased(p.trim) ||
                         p.thermal == 0xff || th == 0xff || pa == 0xff;
