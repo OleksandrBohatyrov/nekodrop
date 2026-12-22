@@ -55,6 +55,9 @@ class Simulation {
 public:
   explicit Simulation(const power::Model& power) : power_(power) {}
   State state() const { return state_; }
+  bool ready_for(const power::Model& model) const {
+    return &power_ == &model && state_ == State::scc_ready;
+  }
   const auto& trace() const { return trace_; }
   Result apply(const Profile&, const Scenario&);
   void discard(); // Only discard the plan, never signal hardware shutdown.
