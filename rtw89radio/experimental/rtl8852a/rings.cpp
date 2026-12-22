@@ -82,7 +82,8 @@ Result<Item> Bank::arrive(Queue q, uint32_t info) {
   return publish(q,rx_size,length,(info >> 16) & 0x1fff);
 }
 
-Result<Item> Bank::publish(Queue q, unsigned size, unsigned written, unsigned tag) {
+Result<Item> Bank::publish(Queue q, unsigned size, unsigned written, unsigned tag,
+                           std::optional<uint64_t> page_address) {
   if (!active()) return Status::inactive;
   auto& r = rings_[id(q)];
   const unsigned next = (r.producer + 1) % depth_;
@@ -91,7 +92,7 @@ Result<Item> Bank::publish(Queue q, unsigned size, unsigned written, unsigned ta
   const auto offset = rx(q)
     ? 13 * depth_ * tx_stride + ((id(q)-13)*depth_ + r.producer)*rx_stride
     : (id(q)*depth_ + r.producer)*tx_stride;
-  const auto bd = encode_bd(q,size,base_ + offset);
+  const auto bd = encode_bd(q,size,page_address.value_or(base_ + offset));
   if (auto error = std::get_if<Status>(&bd)) return *error;
   Item item{{q,r.producer,++generation_},std::get<Descriptor>(bd),written,tag};
   r.slots[r.producer] = item;

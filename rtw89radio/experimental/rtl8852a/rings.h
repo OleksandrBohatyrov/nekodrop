@@ -50,12 +50,14 @@ public:
   Error shutdown();
   bool held() const { return dma_.holds_token(); }
 private:
+  friend class TxPages;
   struct Ring {
     unsigned producer = 0, consumer = 0;
     std::vector<std::optional<Item>> slots;
   };
   bool active() const;
-  Result<Item> publish(Queue q, unsigned size, unsigned written, unsigned tag);
+  Result<Item> publish(Queue q, unsigned size, unsigned written, unsigned tag,
+                       std::optional<uint64_t> page_address = {});
   MockPcie& bus_;
   power::Model& power_;
   const buffers::Simulation& config_;
