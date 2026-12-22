@@ -55,8 +55,8 @@ class Simulation {
 public:
   explicit Simulation(const power::Model& power) : power_(power) {}
   State state() const { return state_; }
-  bool ready_for(const power::Model& model) const {
-    return &power_ == &model && state_ == State::scc_ready;
+  bool ready_for(const power::Model& model, State required = State::scc_ready) const {
+    return &power_ == &model && state_ == required;
   }
   const auto& trace() const { return trace_; }
   Result apply(const Profile&, const Scenario&);
