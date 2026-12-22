@@ -53,7 +53,17 @@ jobs:
             /src/kestrel/MacRegAx.h
             /src/kestrel/TxDescKestrel.h
       - name: Configure isolated AX tests
-        run: cmake -S rtw89radio/experimental/rtl8852a -B build/ax -A x64 "-DDEVOURER_SOURCE=$pwd/third_party/ax-reference"
+        shell: pwsh
+        run: |
+          $options = @("-DDEVOURER_SOURCE=$pwd/third_party/ax-reference")
+          if (Test-Path rtw89radio/experimental/rtl8852a/reference_tables.cmake) {
+            $file = "$env:RUNNER_TEMP/rtw8852a_table.c"
+            $url = "https://raw.githubusercontent.com/torvalds/linux/7d0a66e4bb9081d75c82ec4957c50034cb0ea449/drivers/net/wireless/realtek/rtw89/rtw8852a_table.c"
+            curl.exe --fail --silent --show-error --retry 3 --max-time 60 $url -o $file
+            if ($LASTEXITCODE) { throw 'Linux reference unavailable' }
+            $options += "-DAX_TABLE_SOURCE=$file"
+          }
+          cmake -S rtw89radio/experimental/rtl8852a -B build/ax -A x64 @options
       - name: Build offline model
         run: cmake --build build/ax --config Release
       - name: Test AX fixtures and compare with devourer
