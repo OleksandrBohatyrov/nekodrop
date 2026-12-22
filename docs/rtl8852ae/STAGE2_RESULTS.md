@@ -1,6 +1,19 @@
 # RTL8852AE · результаты этапа 2
 
-**Автономный прототип прошёл локальные проверки. Облачный критерий приёмки открыт.** Поддержка RTL8852AE в продукт не добавлялась. Работа Wi-Fi, Bluetooth, AirDrop и возврат OEM-драйвера на этой плате не проверялись.
+**Этап 2 принят.** Локальные проверки и GitHub Actions прошли успешно. Поддержка RTL8852AE в продукт не добавлялась. Работа Wi-Fi, Bluetooth, AirDrop и возврат OEM-драйвера на этой плате не проверялись.
+
+## Формальная проверка в GitHub Actions
+
+[Запуск rtl8852a-offline № 51072630615](https://github.com/OleksandrBohatyrov/nekodrop/actions/runs/51072630615) в форке OleksandrBohatyrov/nekodrop завершился 22 декабря 2026 года в 13:44 UTC. GitHub API подтвердил `status=completed`, `conclusion=success` для запуска и обоих заданий первой попытки. Actions в форке включён. Событие — `push` в `feature/rtl8852ae-support`.
+
+| Проверенное дерево | SHA из строки Testing source в журнале | Результат |
+|---|---|---|
+| [Исходный коммит этапа 2](https://github.com/OleksandrBohatyrov/nekodrop/actions/runs/51072630615/job/157696875496) | `2bd2b3eca4a411ab3385e4006dc855ab946107e0` | 11/11 CTest, success |
+| [Коммит с изолированным workflow](https://github.com/OleksandrBohatyrov/nekodrop/actions/runs/51072630615/job/157696873324) | `3d036e4e58e6a210f5e56b9dccf11979773b0af7` | 11/11 CTest, success |
+
+У запуска `head_sha` равен SHA второй строки. Для первой строки отдельное задание матрицы выполнило checkout исходного коммита и проверило `git rev-parse HEAD` перед сборкой. В обоих журналах подтверждены devourer `5392cec53545c352c12bdf42880c4941c844d592`, Visual Studio 18 2026, MSVC 19.52.37032.0, x64 Release и успешное завершение всех 11 групп, включая сравнение с devourer. Это повтор одного набора проверок на двух ревизиях.
+
+Исходное задание в build.yml не запускалось при push этой ветки. Ручной запуск общего workflow затронул бы другие задания с исключениями Defender. Поэтому проверка вынесена в [самостоятельный workflow](../../.github/workflows/rtl8852a-offline.yml). Между двумя проверенными коммитами изменились только файлы workflow. Общий build.yml совпадает с исходной базой. Полный diff от базы ограничен документацией, экспериментальной целью и автономным CI. Исправления прототипа не потребовались.
 
 ## База и изменения
 
@@ -11,7 +24,7 @@
 | `rtw89radio/experimental/rtl8852a/CMakeLists.txt` | Добавлены самостоятельный проект и цель rtl8852a_selftest |
 | В том же каталоге `chip.h`, `descriptors.h`, `descriptors.cpp`, `lifecycle.h`, `lifecycle.cpp`, `mock.h` | Точная конфигурация фикстуры, форматы, конечный автомат и зависимости в памяти |
 | Там же `fixtures.h`, `tests.cpp`, `compare_devourer.cpp` | Контрольные байты, отказы, регрессия BE, сравнение с B |
-| `.github/workflows/build.yml` | Отдельное задание rtl8852a-offline на windows-2025 для PR с подходящими путями и workflow_dispatch. Дополнительный checkout закреплён по SHA и ограничен четырьмя заголовками |
+| `.github/workflows/rtl8852a-offline.yml` | Автономное задание на windows-2025 для push в экспериментальную ветку и PR с фильтрами путей. Также объявлен workflow_dispatch. Дополнительный checkout закреплён по SHA и ограничен четырьмя заголовками |
 | `docs/rtl8852ae/` | Добавлены [AX_PROTOTYPE](AX_PROTOTYPE.md), [TRANSPORT_DECISION](TRANSPORT_DECISION.md), этот отчёт. Обновлён [план](IMPLEMENTATION_PLAN.md). [Исследование](RESEARCH.md) и [протокол испытаний](HARDWARE_VALIDATION.md) сохранены |
 
 ## Локальные прогоны
@@ -54,5 +67,5 @@ ctest --test-dir build/ax-local --output-on-failure --no-tests=error
 
 1. **Локально выполнено.** Эталонные байты, обе группы STOP/BUSY, ошибки и изоляция профилей проверены. Выбран собственный AX в rtw89radio. Реестр операций и открытые вопросы приведены в [решении](TRANSPORT_DECISION.md).
 2. **Проверено статически.** Относительно исходного SHA неизменны app, rust, installer, driver, scripts, рабочие исходники, манифест и CMake rtw89radio. В `installer/install.ps1:94–95,242` и `installer/report.ps1:74–75` AE остаётся категорией rtl вне поддерживаемых ID. Встроенный каталог `rust/crates/nekodrop-service/src/card_catalog.rs:531–610` не получил 8852. Ручной подбор по семейству в `manual_profile:1098` требует отдельной проверки перед будущей интеграцией. Тест выбора модели не проверяет рабочую службу.
-3. **Остаётся открытым.** GitHub Actions не запускался, push не выполнялся. Штатные MSVC/WDK и сборка с патчами winawdl не проверены. Локально отсутствовал комплект MSVC C++. Rust, .NET, установочные PowerShell-тесты и полный workflow вне согласованного локального исключения. Для выполнения критерия CI требуется успешный прогон rtl8852a-offline на этом изменении.
+3. **Критерий CI выполнен.** Подтверждены эталонные байты, поля STOP/BUSY обеих групп A, отрицательные случаи B/C/BE и остальные проверки автономной цели на MSVC. Полная сборка приложения, WDK, winawdl с патчами NekoDrop, Rust, .NET и установочные PowerShell-тесты в этот запуск не входили.
 4. **Вне этапа 2.** Открыты BAR2, отображения DMA при IOMMU и аварийном завершении, допустимые операции PCI config, выбор и права на прошивку A, полный объём MMIO, питание, RF и возврат rtwlane6. Реальные драйверы, адаптер и параметры защиты не менялись. Этап 3 не начат.
