@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: GPL-2.0-only
+cmake_minimum_required(VERSION 3.20)
+project(rtl8852a_offline LANGUAGES CXX)
+
+# Standalone by design. Never link the daemon, proxy, DMA pool or probe.
+enable_testing()
+add_executable(rtl8852a_selftest descriptors.cpp lifecycle.cpp tests.cpp)
+target_compile_features(rtl8852a_selftest PRIVATE cxx_std_20)
+target_include_directories(rtl8852a_selftest PRIVATE ../../../radiocommon/include)
+if(MSVC)
+  target_compile_options(rtl8852a_selftest PRIVATE /W4 /permissive- /utf-8)
+else()
+  target_compile_options(rtl8852a_selftest PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+set(DEVOURER_SOURCE "" CACHE PATH "Optional pinned devourer checkout for header-only comparison")
+if(DEVOURER_SOURCE)
+  target_sources(rtl8852a_selftest PRIVATE compare_devourer.cpp)
+  target_compile_definitions(rtl8852a_selftest PRIVATE HAVE_DEVOURER_REFERENCE)
+  target_include_directories(rtl8852a_selftest SYSTEM PRIVATE "${DEVOURER_SOURCE}/src")
+  add_test(NAME ax.devourer COMMAND rtl8852a_selftest devourer)
+endif()
+foreach(suite tx rx invalid bounds selection shutdown timeout loss cleanup regression)
+  add_test(NAME ax.${suite} COMMAND rtl8852a_selftest ${suite})
+endforeach()

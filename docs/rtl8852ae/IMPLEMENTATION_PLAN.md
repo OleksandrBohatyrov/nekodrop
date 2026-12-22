@@ -1,6 +1,6 @@
 # RTL8852AE · план реализации
 
-**Выполнен только этап 1.** Ветка `feature/rtl8852ae-support`, база `f1eb0090fb7987bf59482dd135b1b550ffd6ba40`. Все последующие этапы — предложения. [Исследование и источники](RESEARCH.md) · [Протокол и условия остановки](HARDWARE_VALIDATION.md).
+**Этап 1 завершён. Прототип этапа 2 проверен локально, подтверждение в CI ожидается.** Ветка `feature/rtl8852ae-support`, база `f1eb0090fb7987bf59482dd135b1b550ffd6ba40`. Этапы 3–6 остаются планом. [Исследование и источники](RESEARCH.md) · [Протокол и условия остановки](HARDWARE_VALIDATION.md).
 
 Первая цель — двусторонний AirDrop On-Demand на `PCI\VEN_10EC&DEV_8852&SUBSYS_485217AA&REV_00` с подтверждённым возвратом штатного Wi-Fi после каждой сессии. Отдельно проверять доступность Bluetooth. Поддержка других подсистем, A85A, Concurrent и оптимизация скорости не входят в первую поставку.
 
@@ -16,6 +16,8 @@
 4. Составить таблицу всех нужных PCI config, MMIO и DMA-операций с источником и максимальным адресом обращения. Для каждой отметить доступность через текущий прокси и допустимость в Windows. Не расширять интерфейс прокси для произвольных конфигурационных записей. Если требуется другой драйвер, вынести вопрос на отдельное архитектурное рассмотрение.
 
 **Критерий перехода.** В CI воспроизводятся эталонные байты, поля STOP/BUSY для обеих групп A и отрицательные случаи B/C/BE. Есть обоснование выбора транспорта и список нерешённых зависимостей. Продукт по-прежнему отвергает AE.
+
+**Фактический результат.** [Изолированная цель CMake](AX_PROTOTYPE.md) прошла локально 10/10 проверок без devourer и 11/11 со сравнением. [Выбран отдельный путь AX в rtw89radio](TRANSPORT_DECISION.md). Составлена таблица адресов модели и известных ограничений Windows. Для полного запуска максимальный размер окна и безопасность DMA остаются открытыми. Рабочие профили не менялись. В build.yml добавлено задание `rtl8852a-offline`, его успешное выполнение в Actions ещё требуется для перехода. [Результаты и пропущенные проверки](STAGE2_RESULTS.md).
 
 ## 3. Прошивка, таблицы и автономная модель AX
 
@@ -70,6 +72,6 @@
 | Контур | Что использовать |
 |---|---|
 | Windows x64 | Git, Python 3, Windows PowerShell 5.1 для установочных сценариев, PowerShell для сборки, Visual Studio 2022 Build Tools, MSVC C++20, CMake ≥3.20, Ninja, Windows SDK, WDK с UMDF 2.31, StampInf, Inf2Cat, SignTool. `scripts/toolchain.ps1`, `driver/regproxy/build.ps1`, запасной WDK NuGet 10.0.26100.6584 из fetch-deps. Для devourer vcpkg x64-windows-static, для awdld WinLibs MinGW GCC 16.2.0. Rust stable MSVC с Cargo.lock, .NET 8 для сравнения, Inno Setup 6 для EXE установщика |
-| Нативное радио | `.github/workflows/build.yml:278–316` содержит PR-задания `rtw89` и `rtl-usb`. Первое запускает `rtw89_selftest.exe --fw-dir` из `rtw89radio/tests/rtw89_selftest.cpp`, собирает демон и probe. Добавить проверку AX отдельной целью. Второе собирает общий RTL EXE и выполняет `block_ack_test`, `reorder_buffer_test`, `outgoing_session_test`, `dma_address_test`. Дополнительные кандидаты — `radiocommon/tests/radiocommon_selftest.cpp` и тесты AWDL из `scripts/build-awdl.ps1` |
+| Нативное радио | `.github/workflows/build.yml` содержит отдельную проверку AX `rtl8852a-offline` и PR-задания `rtw89` и `rtl-usb`. Первое из прежних заданий запускает `rtw89_selftest.exe --fw-dir` из `rtw89radio/tests/rtw89_selftest.cpp`, собирает демон и probe. Второе собирает общий RTL EXE и выполняет `block_ack_test`, `reorder_buffer_test`, `outgoing_session_test`, `dma_address_test`. Дополнительные кандидаты — `radiocommon/tests/radiocommon_selftest.cpp` и тесты AWDL из `scripts/build-awdl.ps1` |
 | Rust и сравнение | `build.yml` — `pr-rust-tests`, `pr-release-selftests`, `pr-dotnet-parity`. `verify.yml` — проверки workspace и самотесты в зависимости от события. Использовать `supervisor_mock.rs`, `--selftest`, `--dump-profiles`, `--dump-radio-launches`, CLI `selftest`, `verify-manifests .`, `firmware-plan`. Сравнить построчно с C# и отдельно с базой ветки. Совпадение двух одинаково ошибочных реализаций не заменяет отрицательных тестов |
 | Установщик | `scripts/build-installer.ps1:252–263` разбирает PowerShell и выполняет `-SelfTest` для install, uninstall, restore и report. `.github/workflows/report-test.yml` проверяет отчёт с фикстурами. Проверить обе формы доставки прошивки, отсутствие чужого образа, ошибку хеша и отказ при недоступности загрузки. У PR есть фильтры путей, изменения только в документах не запускают радио автоматически |
