@@ -55,6 +55,6 @@ jobs:
       - name: Configure isolated AX tests
         run: cmake -S rtw89radio/experimental/rtl8852a -B build/ax -A x64 "-DDEVOURER_SOURCE=$pwd/third_party/ax-reference"
       - name: Build offline model
-        run: cmake --build build/ax --config Release --target rtl8852a_selftest
+        run: cmake --build build/ax --config Release
       - name: Test AX fixtures and compare with devourer
         run: ctest --test-dir build/ax -C Release --output-on-failure --no-tests=error

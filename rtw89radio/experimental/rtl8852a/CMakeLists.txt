@@ -5,11 +5,18 @@ project(rtl8852a_offline LANGUAGES CXX)
 # Standalone by design. Never link the daemon, proxy, DMA pool or probe.
 enable_testing()
 add_executable(rtl8852a_selftest descriptors.cpp lifecycle.cpp tests.cpp)
+add_executable(rtl8852a_fw_selftest firmware.cpp firmware_tests.cpp)
+target_compile_features(rtl8852a_fw_selftest PRIVATE cxx_std_20)
+add_test(NAME ax.firmware COMMAND rtl8852a_fw_selftest)
+add_test(NAME ax.integrity COMMAND ${CMAKE_COMMAND} -DSELFTEST=ON -P
+         "${CMAKE_CURRENT_SOURCE_DIR}/integrity.cmake")
 target_compile_features(rtl8852a_selftest PRIVATE cxx_std_20)
 target_include_directories(rtl8852a_selftest PRIVATE ../../../radiocommon/include)
 if(MSVC)
+  target_compile_options(rtl8852a_fw_selftest PRIVATE /W4 /permissive- /utf-8)
   target_compile_options(rtl8852a_selftest PRIVATE /W4 /permissive- /utf-8)
 else()
+  target_compile_options(rtl8852a_fw_selftest PRIVATE -Wall -Wextra -Wpedantic)
   target_compile_options(rtl8852a_selftest PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 
