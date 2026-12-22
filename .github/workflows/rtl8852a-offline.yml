@@ -1,0 +1,60 @@
+name: rtl8852a-offline
+on:
+  push:
+    branches: [feature/rtl8852ae-support]
+    paths:
+      - '.github/workflows/rtl8852a-offline.yml'
+      - 'rtw89radio/experimental/rtl8852a/**'
+      - 'rtw89radio/src/rtw89_txrx.h'
+      - 'radiocommon/include/awdl_rate.h'
+  pull_request:
+    paths:
+      - '.github/workflows/rtl8852a-offline.yml'
+      - 'rtw89radio/experimental/rtl8852a/**'
+      - 'rtw89radio/src/rtw89_txrx.h'
+      - 'radiocommon/include/awdl_rate.h'
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  rtl8852a-offline:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # On the fork's feature branch, verify the original Stage 2 tree as
+        # well as the workflow revision. PRs only test their own merge ref.
+        revision: ${{ github.event_name == 'push' && fromJSON(format('["{0}","2bd2b3eca4a411ab3385e4006dc855ab946107e0"]', github.sha)) || fromJSON(format('["{0}"]', github.sha)) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+      - name: Verify source revision
+        shell: pwsh
+        run: |
+          $actual = git rev-parse HEAD
+          Write-Output "Testing source $actual"
+          if ($LASTEXITCODE -ne 0 -or $actual -ne '${{ matrix.revision }}') {
+            throw 'Unexpected source revision'
+          }
+      - uses: actions/checkout@v4
+        with:
+          repository: xiaoyueRX/devourer
+          ref: 5392cec53545c352c12bdf42880c4941c844d592
+          path: third_party/ax-reference
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /src/PcieDmaAxDesc.h
+            /src/kestrel/FrameParserKestrel.h
+            /src/kestrel/MacRegAx.h
+            /src/kestrel/TxDescKestrel.h
+      - name: Configure isolated AX tests
+        run: cmake -S rtw89radio/experimental/rtl8852a -B build/ax -A x64 "-DDEVOURER_SOURCE=$pwd/third_party/ax-reference"
+      - name: Build offline model
+        run: cmake --build build/ax --config Release --target rtl8852a_selftest
+      - name: Test AX fixtures and compare with devourer
+        run: ctest --test-dir build/ax -C Release --output-on-failure --no-tests=error

@@ -275,29 +275,6 @@ jobs:
             }
           }
           Write-Output "PASS: --dump-radio-launches parity ($($rsOut.Count) lines identical)"
-  rtl8852a-offline:
-    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
-    runs-on: windows-2025
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
-        with:
-          repository: xiaoyueRX/devourer
-          ref: 5392cec53545c352c12bdf42880c4941c844d592
-          path: third_party/ax-reference
-          persist-credentials: false
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /src/PcieDmaAxDesc.h
-            /src/kestrel/FrameParserKestrel.h
-            /src/kestrel/MacRegAx.h
-            /src/kestrel/TxDescKestrel.h
-      - name: Configure isolated AX tests
-        run: cmake -S rtw89radio/experimental/rtl8852a -B build/ax -A x64 "-DDEVOURER_SOURCE=$pwd/third_party/ax-reference"
-      - name: Build offline model
-        run: cmake --build build/ax --config Release --target rtl8852a_selftest
-      - name: Test AX fixtures and compare with devourer
-        run: ctest --test-dir build/ax -C Release --output-on-failure --no-tests=error
   rtw89:
     if: github.event_name == 'pull_request'
     runs-on: windows-2025
