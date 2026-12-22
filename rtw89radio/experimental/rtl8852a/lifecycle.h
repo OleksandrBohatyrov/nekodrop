@@ -28,7 +28,8 @@ inline constexpr std::array stop_a{
 };
 
 enum class Error { none, wrong_device, small_window, unsupported, invalid_state,
-                   device_lost, access_failed, timeout, power_failed };
+                   device_lost, access_failed, timeout, power_failed,
+                   cancelled, bad_width, missing_dependency, unknown_cv };
 enum class State { initial, modeled_active, stopping, closed, quarantined };
 
 struct Registers {
@@ -48,6 +49,11 @@ struct PcieTransport {
 struct Power {
   virtual ~Power() = default;
   virtual Error finish_model() = 0;
+private:
+  friend class DmaModel;
+  virtual Error bind_dma(PcieTransport&) { return Error::none; }
+  virtual Error after_idle() { return finish_model(); }
+  virtual void dma_failed(Error) {}
 };
 struct Firmware {
   virtual ~Firmware() = default;

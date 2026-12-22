@@ -23,6 +23,7 @@ Error DmaModel::adopt() {
     if (static_cast<uint32_t>(step.reg) + sizeof(uint32_t) > bus_.window_size())
       return Error::small_window;
   if (!firmware_.supports_fixture(lenovo)) return Error::unsupported;
+  if (auto err = power_.bind_dma(bus_); err != Error::none) return err;
   holds_token_ = true;
   state_ = State::modeled_active;
   return Error::none;
@@ -43,7 +44,8 @@ Error DmaModel::shutdown() {
       if (failure_ != Error::none) break;
     }
   }
-  if (failure_ == Error::none) failure_ = power_.finish_model();
+  if (failure_ == Error::none) failure_ = power_.after_idle();
+  else power_.dma_failed(failure_);
   if (failure_ != Error::none) {
     // Preserve the first failure and simulated ownership. No implicit retries.
     state_ = State::quarantined;
