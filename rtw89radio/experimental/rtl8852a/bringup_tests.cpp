@@ -611,9 +611,26 @@ void reference() {
 #endif
 } // namespace
 
+#ifdef AX_PRIVATE_CLIENT
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <cstdlib>
+#include <cstring>
+#include "radio_link.h"
+#include "awdld/server.inc"
+#endif
+
 int main(int argc, char** argv) {
   (void)argv;
   try {
+#ifdef AX_PRIVATE_CLIENT
+    if (argc == 4 && std::string_view(argv[1]) == "--ax-private") {
+      const auto raw = static_cast<uintptr_t>(std::strtoull(argv[2],nullptr,10));
+      client_session(reinterpret_cast<HANDLE>(raw),argv[3]);
+      return 0;
+    }
+#endif
     if (argc == 1) {
       checkpoints();
       stop_faults();

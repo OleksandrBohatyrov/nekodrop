@@ -12,6 +12,8 @@ on:
       - 'radiocommon/include/awdl_policy.h'
       - 'radiocommon/include/awdl_schedule.h'
       - 'radiocommon/include/awdl_fcs.h'
+      - 'scripts/patch-awdl.py'
+      - 'scripts/awdl/**'
   pull_request:
     paths:
       - '.github/workflows/rtl8852a-offline.yml'
@@ -23,6 +25,8 @@ on:
       - 'radiocommon/include/awdl_policy.h'
       - 'radiocommon/include/awdl_schedule.h'
       - 'radiocommon/include/awdl_fcs.h'
+      - 'scripts/patch-awdl.py'
+      - 'scripts/awdl/**'
   workflow_dispatch:
 permissions:
   contents: read
@@ -62,10 +66,36 @@ jobs:
             /src/kestrel/FrameParserKestrel.h
             /src/kestrel/MacRegAx.h
             /src/kestrel/TxDescKestrel.h
+      - name: Check out pinned awdld client sources
+        if: hashFiles('rtw89radio/experimental/rtl8852a/awdld/integration.cmake') != ''
+        uses: actions/checkout@v4
+        with:
+          repository: raph559/winawdl
+          ref: 0db7031589dc2bca03c0893db341176376962047
+          path: third_party/ax-winawdl
+          persist-credentials: false
+          sparse-checkout: |
+            awdl
+            radio
+      - name: Check out pinned OWL sources for NekoDrop patching
+        if: hashFiles('rtw89radio/experimental/rtl8852a/awdld/integration.cmake') != ''
+        uses: actions/checkout@v4
+        with:
+          repository: seemoo-lab/owl
+          ref: da255a70f221784c836d943dd3f243bc798f223b
+          path: third_party/ax-owl
+          persist-credentials: false
+          sparse-checkout: |
+            src
+            daemon
       - name: Configure isolated AX tests
         shell: pwsh
         run: |
           $options = @("-DDEVOURER_SOURCE=$pwd/third_party/ax-reference")
+          if (Test-Path rtw89radio/experimental/rtl8852a/awdld/integration.cmake) {
+            $options += "-DAX_WINAWDL_SOURCE=$pwd/third_party/ax-winawdl"
+            $options += "-DAX_OWL_SOURCE=$pwd/third_party/ax-owl"
+          }
           if (Test-Path rtw89radio/experimental/rtl8852a/reference_tables.cmake) {
             $file = "$env:RUNNER_TEMP/rtw8852a_table.c"
             $url = "https://raw.githubusercontent.com/torvalds/linux/7d0a66e4bb9081d75c82ec4957c50034cb0ea449/drivers/net/wireless/realtek/rtw89/rtw8852a_table.c"
