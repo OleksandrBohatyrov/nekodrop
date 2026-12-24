@@ -2,10 +2,13 @@
 #include "bringup.h"
 #include "fixtures.h"
 #include <iostream>
+#include <fstream>
 #include <string_view>
 
 namespace {
 using namespace axlab::bringup;
+namespace compat = axlab::compat;
+using compat::Reject;
 using axlab::Error;
 using axlab::Ownership;
 using axlab::MockPcie;
@@ -34,12 +37,14 @@ struct Rig {
   std::array<uint8_t,12> ack{1,1,0,0,12,0,0,0,13,0x52,0,0};
   std::array<uint8_t,4> report{0x35,0,0,0};
   std::array<axlab::rfk::Sample,30> replies{};
+  std::array<compat::Candidate,1> devices{{{7,compat::hardware}}};
   Scenario s{boot(),boot(),axlab::lenovo,image,true,map,cap,ready,4,
              ack,report,axlab::fixtures::short_rx,
              {{Source{{Kind::bb,flat}},Source{{Kind::radio_a,flat}},
                Source{{Kind::radio_b,flat}},Source{{Kind::nctl,flat}}}},
-             {42,1u,10u},replies};
+             {42,1u,10u},replies,{devices,7},compat::fixture};
   Rig() {
+    bus.instance = 7;
     // MFW with one NORMAL CV0 entry and a 2021-byte synthetic section.
     image[0] = 255;
     image[1] = image[17] = image[57] = 1;
@@ -56,7 +61,11 @@ struct Rig {
       map[offset] = static_cast<uint8_t>(i>>4);
       map[offset+1] = static_cast<uint8_t>(i<<4);
       for (unsigned j=0; j<8; ++j) map[offset+2+j] = 0;
-      if (i==89) map[offset+4] = 51;
+      if (i==89) {
+        map[offset+4] = 51;
+        map[offset+5] = 'U';
+        map[offset+6] = 'A';
+      }
       if (i==128) map[offset+2] = 2;
     }
   }
@@ -210,6 +219,7 @@ void ownership() {
   }
   for (bool abandon : {false,true}) {
     MockPcie bus;
+    bus.instance = 7;
     {
       Cycle owner(bus);
       CHECK(owner.start(plain));
@@ -292,6 +302,108 @@ void preflight() {
   normal(unrelated);
 }
 
+void identity_tests() {
+  for (auto id : {R"(PCI\VEN_10EC&DEV_8852)",R"(PCI\VEN_10EC&DEV_8852&REV_00)",
+                  R"(PCI\VEN_10EC&DEV_8852&SUBSYS_485217AA)",
+                  R"(PCI\VEN_10EC&DEV_8852&SUBSYS_485217AA&REV_000)",
+                  R"(PCI\VEN_10EC&DEV_8852&SUBSYS_485217AB&REV_00)",
+                  R"(PCI\VEN_10EC&DEV_8852&SUBSYS_485217AA&REV_01)",
+                  R"(PCI\VEN_10EC&DEV_A85A&SUBSYS_485217AA&REV_00)"}) {
+    Rig r;
+    r.devices[0].hardware_id = id;
+    r.rejected(Stage::identity,Reject::hardware_id);
+    CHECK(r.bus.log.empty() && r.cycle.trace().empty());
+  }
+  for (uint16_t dev : std::array<uint16_t,7>{0xa85a,0xb852,0xb85b,0xc852,0x8922,0x892b,0}) {
+    Rig r;
+    r.bus.id.device = dev;
+    r.rejected(Stage::identity,Error::wrong_device);
+    Rig other;
+    other.s.firmware_target.device = dev;
+    other.rejected(Stage::firmware,Error::wrong_device);
+  }
+  { Rig r; r.bus.id.vendor++; r.rejected(Stage::identity,Error::wrong_device); }
+  { Rig r; r.bus.id.subsystem++; r.rejected(Stage::identity,Error::wrong_device); }
+  { Rig r; r.s.selection.inventory = {}; r.rejected(Stage::identity,Reject::selection); }
+  { Rig r; r.bus.instance = 0; r.rejected(Stage::identity,Reject::selection); }
+  std::array<compat::Candidate,2> pair{{{8,compat::hardware},{7,compat::hardware}}};
+  { Rig r; r.s.selection = {pair,0}; r.rejected(Stage::identity,Reject::selection); }
+  { Rig r; r.s.selection = {pair,8}; r.rejected(Stage::identity,Reject::selection); }
+  { Rig r; r.s.selection = {pair,7}; normal(r); }
+  pair[0].instance = 7;
+  { Rig r; r.s.selection = {pair,7}; r.rejected(Stage::identity,Reject::ambiguous); }
+
+  { Rig r; r.s.observe = [&](Point p) {
+      if (p.stage == Stage::discovery_off) ++r.bus.id.revision;
+    };
+    CHECK(!r.cycle.start(r.s) && r.cycle.failure()->cause == Cause{Reject::changed});
+    CHECK(r.cycle.chunks() == 2 && r.bus.ownership() == Ownership::quarantined);
+  }
+  Rig base;
+  normal(base);
+  for (auto at : base.cycle.trace()) {
+    Rig r;
+    size_t events = 0;
+    r.s.observe = [&](Point p) {
+      if (p == at) {
+        events = r.bus.log.size();
+        ++r.bus.instance;
+      }
+    };
+    CHECK(!r.cycle.start(r.s) && r.cycle.failure()->point == at);
+    CHECK(r.cycle.failure()->cause == Cause{Reject::changed});
+    CHECK(r.cycle.shutdown() == Error::wrong_device && r.bus.log.size() == events);
+    blocked(r.bus,r.s,Ownership::quarantined);
+  }
+  Rig r;
+  CHECK(r.cycle.start(r.s));
+  const auto events = r.bus.log.size();
+  ++r.bus.instance;
+  CHECK(r.cycle.shutdown() == Error::wrong_device && r.bus.log.size() == events);
+  CHECK(r.bus.ownership() == Ownership::quarantined);
+}
+
+void compatibility_tests() {
+  { Rig r; r.s.image = {}; r.rejected(Stage::firmware,Reject::absent); }
+  { Rig r; r.s.image = r.s.image.first(2100); r.rejected(Stage::firmware,Reject::length); }
+  { Rig r; std::array<uint8_t,2102> extra{}; r.s.image = extra;
+    r.rejected(Stage::firmware,Reject::length); }
+  for (auto name : {"","rtw8852a_fw.bin","rtw8852b_fw.bin","rtw8852c_fw.bin",
+                    "rtw8922a_fw.bin","../axlab-8852a.mfw"}) {
+    Rig r; r.s.source.name = name;
+    r.rejected(Stage::firmware,Reject::provenance);
+  }
+  { Rig r; r.s.source.revision = "unknown"; r.rejected(Stage::firmware,Reject::provenance); }
+  { Rig r; r.s.source.purpose = "wowlan"; r.rejected(Stage::firmware,Reject::provenance); }
+  for (auto cv : {0u,2u,5u,6u}) {
+    Rig r;
+    r.s.discovery.power.cv = r.s.full.power.cv = r.s.calibration.cv = cv;
+    r.rejected(Stage::firmware,Reject::cut);
+  }
+  { Rig r; r.image[47] = 1; r.rejected(Stage::firmware,axlab::fw::Error::unsupported_header); }
+  { Rig r; r.image[16] = 2; r.rejected(Stage::firmware,axlab::fw::Error::no_compatible_cv); }
+  for (auto offset : {4,16,36,80,1000,2100}) {
+    Rig r;
+    r.image[offset] ^= 1;
+    r.rejected(Stage::firmware,Reject::content);
+    CHECK(r.bus.log.empty() && !r.cycle.chunks() && r.cycle.trace().size() == 1);
+  }
+  for (Point at : {Point{Pass::discovery,Stage::fwdl_path},
+                   Point{Pass::discovery,Stage::discovery_off},Point{Pass::full,Stage::firmware}}) {
+    Rig r;
+    r.s.observe = [&](Point p) { if (p == at) r.image.back() ^= 1; };
+    r.rejected(Stage::firmware,Reject::content);
+    CHECK(r.cycle.chunks() == (at.stage == Stage::fwdl_path ? 0u : 2u));
+  }
+  for (auto offset : {216,238,239,240}) {
+    Rig r;
+    r.map[offset] = 0xff;
+    r.rejected(Stage::board,Reject::board);
+    CHECK(r.cycle.chunks() == 2);
+  }
+  { Rig r; r.map[238] = 99; r.rejected(Stage::board,Reject::board); }
+}
+
 void dependencies() {
   { Rig r; r.bus.id.revision++; r.rejected(Stage::identity,Error::wrong_device); }
   { Rig r; r.s.calibration.cv.reset(); r.rejected(Stage::identity,Error::unknown_cv); }
@@ -361,6 +473,15 @@ int main(int argc, char** argv) {
     else if (argc == 2 && std::string_view(argv[1]) == "--safety") {
       ownership();
       preflight();
+    }
+    else if (argc == 2 && std::string_view(argv[1]) == "--identity") identity_tests();
+    else if (argc == 2 && std::string_view(argv[1]) == "--compatibility") compatibility_tests();
+    else if (argc == 2 && std::string_view(argv[1]) == "--export-synthetic") {
+      std::ofstream out("axlab-8852a.synthetic",std::ios::binary);
+      out.write(reinterpret_cast<const char*>(compat::reference.data()),
+                static_cast<std::streamsize>(compat::reference.size()));
+      out.close();
+      CHECK(out);
     }
     else return 2;
     std::cout << "PASS AX full offline bring-up and shutdown\n";

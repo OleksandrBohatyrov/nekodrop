@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
-#include "firmware.h"
+#include "compatibility.h"
 #include "mailbox.h"
 #include "rfk.h"
 #include <functional>
@@ -41,11 +41,13 @@ struct Scenario {
   tables::Sources sources;
   rfk::Scenario calibration;
   std::span<const rfk::Sample> readings;
+  compat::Selection selection;
+  compat::Source source;
   unsigned ack_delay_us = 0;
   std::optional<Interrupt> interrupt = {};
   std::function<void(Point)> observe = {}; // synchronous test interleaving
 };
-using Cause = std::variant<Ownership,Error,fw::Error,buffers::Result,mailbox::Result,
+using Cause = std::variant<compat::Reject,Ownership,Error,fw::Error,buffers::Result,mailbox::Result,
                            efuse::Failure,rings::Status,rings::Outcome,tables::Error,rfk::Status>;
 struct Failure { Point point; Cause cause; };
 
@@ -84,6 +86,7 @@ private:
   void quarantine() noexcept;
   std::function<void(Point)> observe_;
   bool owns_ = false;
+  uint64_t instance_ = 0;
 
   MockPcie& bus_;
   std::optional<Context> active_;

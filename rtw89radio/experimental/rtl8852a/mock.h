@@ -14,6 +14,7 @@ enum class Ownership { free, occupied, quarantined };
 
 struct MockPcie final : PcieTransport, Registers {
   Identity id = lenovo;
+  uint64_t instance = 0; // absent unless explicitly attached by a Cycle fixture
   uint32_t bytes = 0x1320; // just enough for the finite register model
   std::map<Reg, uint32_t> words;
   std::map<Reg, unsigned> clear_at_us;

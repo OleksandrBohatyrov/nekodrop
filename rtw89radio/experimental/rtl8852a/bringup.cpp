@@ -24,21 +24,27 @@ bool Cycle::fail(Stage stage, Cause why) {
 bool Cycle::checkpoint(Stage stage) {
   trace_.push_back({pass_,stage});
   if (observe_) observe_(trace_.back());
+  if (bus_.identity() != lenovo || bus_.instance != instance_) {
+    stop_error_ = Error::wrong_device; // Never attempt cleanup on a replacement.
+    return fail(stage,compat::Reject::changed);
+  }
   if (interrupt_ && interrupt_->after == trace_.back())
     return fail(stage,interrupt_->reason);
   return true;
 }
 
 bool Cycle::boot(const Scenario& s, const Boot& b) {
+  if (s.firmware_target != lenovo) return fail(Stage::firmware,Error::wrong_device);
+  auto image = compat::verify(s.source,s.image,*b.power.cv);
+  if (auto e = std::get_if<compat::Reject>(&image)) return fail(Stage::firmware,*e);
+  if (auto e = std::get_if<fw::Error>(&image)) return fail(Stage::firmware,*e);
+
   active_.emplace(bus_,b.power);
   auto& ctx = *active_;
   auto& session = ctx.session;
   if (auto e = ctx.power.start(); e != Error::none) return fail(Stage::power_on,e);
   if (!checkpoint(Stage::power_on)) return false;
 
-  if (s.firmware_target != lenovo) return fail(Stage::firmware,Error::wrong_device);
-  auto image = fw::inspect(s.image,b.power.cv);
-  if (auto e = std::get_if<fw::Error>(&image)) return fail(Stage::firmware,*e);
   if (!checkpoint(Stage::firmware)) return false;
 
   // Acquire the symbolic token only with the immutable stop_a plan installed.
@@ -65,6 +71,9 @@ bool Cycle::boot(const Scenario& s, const Boot& b) {
   };
   if (!poll(Stage::h2c_path,b.samples[0]) || !poll(Stage::fwdl_path,b.samples[1]))
     return false;
+  // A test observer can mutate borrowed storage after preflight.
+  if (!std::equal(s.image.begin(),s.image.end(),compat::reference.begin(),compat::reference.end()))
+    return fail(Stage::firmware,compat::Reject::content);
   // Only count bounded spans within validated sections. No upload or activation.
   constexpr unsigned max_chunk = 2020;
   for (const auto& section : std::get<fw::Image>(image).sections)
@@ -74,6 +83,8 @@ bool Cycle::boot(const Scenario& s, const Boot& b) {
 
 bool Cycle::run(const Scenario& s) {
   if (bus_.identity() != lenovo) return fail(Stage::identity,Error::wrong_device);
+  if (auto e = compat::validate(s.selection,bus_.instance)) return fail(Stage::identity,*e);
+  instance_ = bus_.instance;
   if (!s.discovery.power.cv || s.discovery.power.cv != s.full.power.cv ||
       s.full.power.cv != s.calibration.cv) return fail(Stage::identity,Error::unknown_cv);
   if (!checkpoint(Stage::identity) || !boot(s,s.discovery)) return false;
@@ -84,6 +95,11 @@ bool Cycle::run(const Scenario& s) {
   if (!checkpoint(Stage::efuse)) return false;
   auto board = efuse::parse(bus_.identity(),s.autoload,std::get<efuse::Logical>(logical),s.phycap);
   if (auto e = std::get_if<efuse::Failure>(&board)) return fail(Stage::board,*e);
+  const auto& info = std::get<efuse::Board>(board);
+  const bool internal = info.rfe == 1 && s.calibration.synthetic_internal_pa;
+  if (!info.country_syntax || info.channel_plan == 0xff ||
+      (info.fem == efuse::Fem::unknown && !internal))
+    return fail(Stage::board,compat::Reject::board);
   if (!checkpoint(Stage::board)) return false;
 
   // Never replace a quarantined context with the next power cycle.
@@ -161,7 +177,9 @@ bool Cycle::start(const Scenario& s) {
   try {
     interrupt_ = s.interrupt;
     observe_ = s.observe;
-    const bool ready = run(s);
+    // Freeze scalar settings and span boundaries across synchronous observers.
+    const Scenario snapshot = s;
+    const bool ready = run(snapshot);
     observe_ = {};
     if (!ready) finish();
     else phase_ = Phase::simulated_ready;
@@ -185,6 +203,7 @@ void Cycle::quarantine() noexcept {
 
 Error Cycle::close_pass() {
   if (!active_) return Error::none;
+  if (bus_.instance != instance_ || bus_.identity() != lenovo) return Error::wrong_device;
   auto& ctx = *active_;
   if (held()) {
     if (ctx.session.shutdown() != mailbox::Result::ok) {
