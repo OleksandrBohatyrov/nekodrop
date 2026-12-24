@@ -123,7 +123,7 @@ jobs:
         run: cmake --build build/ax --config Release
       - name: Test AX fixtures and compare with devourer
         run: ctest --test-dir build/ax -C Release --output-on-failure --no-tests=error
-      - name: Test NekoDrop discovery and consent over virtual OWL
+      - name: Test NekoDrop discovery, consent and TLS over virtual OWL
         if: hashFiles('rtw89radio/experimental/rtl8852a/awdld/airdrop/session.rs') != ''
         shell: pwsh
         run: |
@@ -139,6 +139,7 @@ jobs:
           Remove-Item Env:NEKODROP_IDENTITY -ErrorAction SilentlyContinue
           Set-Location "$copy/rust"
           cargo test --locked -p nekodrop-airdrop --lib sender::ax_session:: -- --test-threads=1 --nocapture | Tee-Object -Variable report
-          if ($LASTEXITCODE -or !($report -match 'test result: ok\. 4 passed; 0 failed')) {
-            throw 'All four virtual AirDrop sessions are required'
+          if ($LASTEXITCODE -or !($report -match 'test result: ok\. 11 passed; 0 failed') -or
+              @($report -match '^test sender::ax_session::tls::').Count -ne 7) {
+            throw 'All four plaintext and seven TLS sessions are required'
           }

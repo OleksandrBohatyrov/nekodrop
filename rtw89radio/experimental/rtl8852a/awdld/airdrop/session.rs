@@ -11,6 +11,9 @@ use std::time::Duration;
 use tokio::io::{duplex, AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio::process::{Child, Command};
 
+#[path = "ax_tls.rs"]
+pub(super) mod tls;
+
 const WAIT: Duration = Duration::from_secs(10);
 const TID: &str = "00000000-0000-4000-8000-000000000003";
 const NAME: &str = "virtual.bin";
@@ -96,7 +99,9 @@ async fn discover(link: &mut Link) -> (mdns::Instances, mdns::Service, Ipv6Addr)
 #[derive(Clone, Copy, PartialEq)]
 enum Case { Accept, Decline, NoAsk, Abandon }
 
-async fn send(stream: DuplexStream, host: String, case: Case, bytes: &[u8]) {
+async fn send<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    stream: S, host: String, case: Case, bytes: &[u8],
+) {
     let mut conn = Conn::new(stream);
     let (status, body) = post_plist(&mut conn, &host, "/Discover", &plist::Dictionary::new(), WAIT).await.unwrap();
     assert_eq!(status, 200);
@@ -136,7 +141,7 @@ async fn send(stream: DuplexStream, host: String, case: Case, bytes: &[u8]) {
     assert_eq!(response.status(), if case == Case::Accept { 200 } else { receiver::DECLINED_STATUS });
 }
 
-async fn session(case: Case) {
+async fn session(case: Case, secure: Option<tls::Scenario>) {
     assert!(std::env::var_os("NEKODROP_IDENTITY").is_none());
     let mut link = Link::open();
     let (mut seen, service, addr) = discover(&mut link).await;
@@ -148,23 +153,20 @@ async fn session(case: Case) {
         max_receive_percent: 30, interface_index: 0, preserve_timestamps: false, original_media: false,
     }));
     let incoming = Incoming::new(Events::stdout(), settings.clone());
-    let (_stop, rx) = tokio::sync::watch::channel(false);
-    let (tx, left) = duplex(8192);
-    let (right, receiver_stream) = duplex(8192);
     let bytes: Vec<u8> = (0..4097u32).map(|i| (i.wrapping_mul(2654435761) >> 24) as u8).collect();
-    let decide = async {
-        if case == Case::NoAsk { return; }
-        while !incoming.answer("r1", case != Case::Decline) {
-            tokio::task::yield_now().await;
-        }
-        assert!(!incoming.answer("r1", true));
-    };
-    tokio::join!(
-        link.bridge(left, right),
-        send(tx, format_host(addr, 0), case, &bytes),
-        receiver::ax_dispatch(receiver_stream, "fe80::1".into(), settings, incoming.clone(), rx),
-        decide,
-    );
+    if let Some(scenario) = secure {
+        tls::exercise(&mut link, addr, settings, incoming.clone(), &bytes, scenario).await;
+    } else {
+        let (_stop, rx) = tokio::sync::watch::channel(false);
+        let (tx, left) = duplex(8192);
+        let (right, receiver_stream) = duplex(8192);
+        tokio::join!(
+            link.bridge(left, right),
+            send(tx, format_host(addr, 0), case, &bytes),
+            receiver::ax_dispatch(receiver_stream, "fe80::1".into(), settings, incoming.clone(), rx),
+            decide(&incoming, case),
+        );
+    }
     assert!(!incoming.busy());
     if case == Case::Accept {
         let path = dest.join(NAME);
@@ -178,8 +180,16 @@ async fn session(case: Case) {
     link.close().await;
 }
 
+async fn decide(incoming: &Incoming, case: Case) {
+    if case == Case::NoAsk { return; }
+    while !incoming.answer("r1", case != Case::Decline) {
+        tokio::task::yield_now().await;
+    }
+    assert!(!incoming.answer("r1", true));
+}
+
 async fn run(case: Case) {
-    tokio::time::timeout(Duration::from_secs(25), session(case)).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(25), session(case, None)).await.unwrap();
 }
 
 #[tokio::test]

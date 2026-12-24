@@ -28,11 +28,28 @@ if not dispatch.endswith("}\n") or "handle_ask(" not in dispatch or "handle_uplo
 with receiver.open("a", encoding="utf-8") as out:
     out.write("""
 #[cfg(test)]
-pub(crate) async fn ax_dispatch(
-    tls: tokio::io::DuplexStream, peer_ip: String, settings: Settings,
+pub(crate) async fn ax_dispatch<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    tls: S, peer_ip: String, settings: Settings,
     incoming: Arc<Incoming>, mut stop_rx: watch::Receiver<bool>,
 ) {
 """ + dispatch)
-shutil.copyfile(Path(__file__).with_name("session.rs"), src / "ax_session.rs")
-with (src / "sender.rs").open("a", encoding="utf-8") as out:
-    out.write('\n#[cfg(test)]\n#[path = "ax_session.rs"]\nmod ax_session;\n')
+# Substitute just the TCP dial in this copy. Preserve the real connector,
+# discovery, SendWatch certificate comparison and complete deliver function.
+sender = src / "sender.rs"
+code = sender.read_text(encoding="utf-8")
+start = "    let target = SocketAddr::V6(SocketAddrV6::new(address, port, 0, scope));"
+end = "    tune_socket(&tcp);"
+if (code.count(start) != 1 or code.count(end) != 1 or code.index(start) >= code.index(end)
+        or code.count("TlsStream<TcpStream>") != 3):
+    sys.exit("Review connect_tls transport boundaries")
+code = (code[:code.index(start)] + "    let tcp = ax_session::tls::take(address, port, scope);"
+        + code[code.index(end) + len(end):])
+code = code.replace("TlsStream<TcpStream>", "TlsStream<tokio::io::DuplexStream>")
+if "TcpStream::connect" in code or "watch.connected(&stream)?" not in code:
+    sys.exit("Unexpected sender transport or missing certificate check")
+code = code.replace("use tokio::net::TcpStream;", "")
+code = code.replace("Ipv6Addr, SocketAddr, SocketAddrV6", "Ipv6Addr")
+code = code.replace("is_web_link, tune_socket, DEFAULT_MODEL", "is_web_link, DEFAULT_MODEL")
+sender.write_text(code + '\n#[cfg(test)]\n#[path = "ax_session.rs"]\nmod ax_session;\n', encoding="utf-8")
+for name in ("session", "tls"):
+    shutil.copyfile(Path(__file__).with_name(name + ".rs"), src / f"ax_{name}.rs")
