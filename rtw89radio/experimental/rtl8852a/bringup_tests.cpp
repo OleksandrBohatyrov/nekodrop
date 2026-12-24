@@ -268,8 +268,8 @@ void preflight() {
         if (p == Point{pass,Stage::prepare}) start = r.bus.now;
         if (p == Point{pass,Stage::bdram}) CHECK(r.bus.now-start == 100);
       };
-      CHECK(r.cycle.start(r.s) == (delay == 100));
-      if (delay != 100) no_download(r,pass,Stage::bdram);
+      CHECK(r.cycle.start(r.s) == (delay == 100u));
+      if (delay != 100u) no_download(r,pass,Stage::bdram);
       CHECK(r.cycle.shutdown() == Error::none);
     }
     Rig x;
