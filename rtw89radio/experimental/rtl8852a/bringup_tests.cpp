@@ -7,6 +7,7 @@
 namespace {
 using namespace axlab::bringup;
 using axlab::Error;
+using axlab::Ownership;
 using axlab::MockPcie;
 using axlab::Reg;
 using axlab::stop_a;
@@ -21,7 +22,7 @@ Boot boot() {
   power.cv = 1u;
   power.pcie_ready = power.probe_done = power.shutdown_confirmed = true;
   power.reply_us = {0,0,0};
-  return {power,ready,{{{1,2},{2,4},{3,0xe0}}}};
+  return {power,ready,{{{1,2},{2,4},{3,0xe0}}},0u};
 }
 
 struct Rig {
@@ -73,10 +74,10 @@ void normal(Rig& r) {
   CHECK(c.start(r.s) && c.phase() == Phase::simulated_ready && !c.tx_allowed);
   CHECK(c.held() && !c.pending_command() && !c.pending_page());
   CHECK(!c.failure() && c.chunks() == 4 && !c.start(r.s));
-  CHECK(r.bus.log.size() == stop_a.size());
+  CHECK(r.bus.log.size() == stop_a.size()*3);
   CHECK(c.shutdown() == Error::none && c.phase() == Phase::closed && !c.held());
   CHECK(c.shutdown() == Error::none && !c.start(r.s));
-  CHECK(r.bus.log.size() == stop_a.size()*2);
+  CHECK(r.bus.log.size() == stop_a.size()*4);
   for (size_t i=0; i<r.bus.log.size(); ++i) {
     auto expected = stop_a[i%stop_a.size()];
     // MockPcie logs the whole-word read. wait_idle applies the mask afterwards.
@@ -89,9 +90,17 @@ void checkpoints() {
   Rig base;
   normal(base);
   const auto& trace = base.cycle.trace();
-  CHECK(trace.size() == 29);
-  CHECK((trace[11] == Point{Pass::discovery,Stage::discovery_off}));
-  CHECK((trace[12] == Point{Pass::full,Stage::power_on}));
+  CHECK(trace.size() == 37);
+  for (auto pass : {Pass::discovery,Pass::full}) {
+    size_t index = pass == Pass::discovery ? 1 : 16;
+    for (auto stage : {Stage::power_on,Stage::firmware,Stage::arm_stop,Stage::download,
+                       Stage::idle,Stage::prepare,Stage::bdram,Stage::fwcmd_only,
+                       Stage::h2c_path,Stage::fwdl_path,Stage::sections,Stage::wcpu})
+      CHECK((trace[index++] == Point{pass,stage}));
+  }
+  CHECK(trace[28].stage == Stage::scc && trace[29].stage == Stage::queues);
+  CHECK((trace[15] == Point{Pass::discovery,Stage::discovery_off}));
+  CHECK((trace[16] == Point{Pass::full,Stage::power_on}));
   for (size_t i=0; i<trace.size(); ++i) {
     for (auto reason : {Error::access_failed,Error::cancelled,Error::device_lost}) {
       Rig r;
@@ -100,14 +109,15 @@ void checkpoints() {
       CHECK(!c.start(r.s) && c.failure() && c.failure()->point == trace[i]);
       CHECK(c.failure()->cause == Cause{reason} && c.trace().size() == i+1);
       const bool loss = reason == Error::device_lost;
-      const bool powered = i != 0 && i != 11;
-      const bool armed = (i >= 3 && i < 11) || i >= 14;
+      const bool powered = i != 0 && i != 15;
+      const bool armed = (i >= 3 && i < 15) || i >= 18;
       CHECK(c.held() == (loss && armed));
       CHECK(c.phase() == (loss && powered ? Phase::quarantined : Phase::closed));
       const auto count = r.bus.log.size();
       auto stop = c.shutdown();
       CHECK(stop == (loss && powered ? Error::wrong_device : Error::none));
       CHECK(c.shutdown() == stop && r.bus.log.size() == count && !c.start(r.s));
+      CHECK(r.bus.ownership() == (loss && powered ? Ownership::quarantined : Ownership::free));
       if (!loss) CHECK(!c.pending_command() && !c.pending_page());
     }
   }
@@ -125,11 +135,19 @@ void stop_faults() {
     const auto reads = r.bus.log.size();
     CHECK(r.cycle.shutdown() == Error::timeout && r.bus.log.size() == reads);
   }
-  for (size_t n=1; n<=2*stop_a.size(); ++n) {
+  for (size_t n=1; n<=4*stop_a.size(); ++n) {
     Rig r;
     r.bus.fail_on = n;
     r.bus.fault = Error::access_failed;
-    CHECK(r.cycle.start(r.s) == (n > stop_a.size()));
+    const auto block = (n-1)/stop_a.size();
+    CHECK(r.cycle.start(r.s) == (block == 3));
+    if (block == 0 || block == 2) {
+      CHECK(r.cycle.failure()->point.stage == Stage::idle);
+      CHECK(r.cycle.failure()->cause == Cause{Error::access_failed});
+      CHECK(r.cycle.shutdown() == Error::none && !r.cycle.held());
+      CHECK(r.bus.log.size() == n+stop_a.size() && r.bus.ownership() == Ownership::free);
+      continue;
+    }
     CHECK(r.cycle.shutdown() == Error::access_failed && r.cycle.held());
     CHECK(r.cycle.phase() == Phase::quarantined);
     CHECK(r.cycle.shutdown() == Error::access_failed && r.bus.log.size() == n);
@@ -137,7 +155,7 @@ void stop_faults() {
   Rig a;
   a.bus.words[Reg::busy2] = 1;
   CHECK(!a.cycle.start(a.s) && a.cycle.stop_error() == Error::timeout);
-  CHECK(a.cycle.failure()->point.stage == Stage::discovery_off && a.cycle.held());
+  CHECK(a.cycle.failure()->point.stage == Stage::idle && a.cycle.held() && !a.cycle.chunks());
   Rig b;
   CHECK(b.cycle.start(b.s));
   b.bus.words[Reg::busy1] = axlab::rtl8852a::rx_queues;
@@ -151,11 +169,127 @@ void stop_faults() {
   CHECK(c.cycle.pending_page() && c.cycle.pending_command());
   Rig d;
   d.s.interrupt = Interrupt{{Pass::full,Stage::tx_page},Error::access_failed};
-  d.bus.fail_on = stop_a.size()+7;
+  d.bus.fail_on = 3*stop_a.size()+7;
   d.bus.fault = Error::timeout;
   CHECK(!d.cycle.start(d.s) && d.cycle.failure()->cause == Cause{Error::access_failed});
   CHECK(d.cycle.shutdown() == Error::timeout && d.cycle.held());
   CHECK(d.cycle.pending_command() && d.cycle.pending_page());
+}
+
+void blocked(MockPcie& bus, const Scenario& s, Ownership reason) {
+  const auto time = bus.now;
+  const auto events = bus.log.size();
+  Cycle other(bus);
+  CHECK(!other.start(s) && other.trace().empty() && !other.held());
+  CHECK(other.failure()->point.stage == Stage::acquire && other.failure()->cause == Cause{reason});
+  CHECK(other.shutdown() == Error::none && bus.ownership() == reason);
+  CHECK(bus.now == time && bus.log.size() == events);
+}
+
+void ownership() {
+  Rig r;
+  Scenario plain = r.s;
+  r.s.observe = [&](Point) {
+    blocked(r.bus,plain,Ownership::occupied);
+    CHECK(r.cycle.shutdown() == Error::invalid_state);
+  };
+  CHECK(r.cycle.start(r.s));
+  blocked(r.bus,plain,Ownership::occupied);
+  Rig independent;
+  normal(independent);
+  CHECK(r.cycle.shutdown() == Error::none);
+  Cycle next(r.bus);
+  CHECK(next.start(plain) && next.shutdown() == Error::none);
+  for (auto point : r.cycle.trace()) {
+    struct Injected {};
+    Rig x;
+    x.s.observe = [point](Point at) { if (at == point) throw Injected{}; };
+    try { x.cycle.start(x.s); CHECK(false); } catch (Injected&) {}
+    CHECK(x.cycle.phase() == Phase::quarantined && x.cycle.shutdown() == Error::invalid_state);
+    blocked(x.bus,plain,Ownership::quarantined);
+  }
+  for (bool abandon : {false,true}) {
+    MockPcie bus;
+    {
+      Cycle owner(bus);
+      CHECK(owner.start(plain));
+      if (!abandon) {
+        bus.words[Reg::busy2] = 1;
+        CHECK(owner.shutdown() == Error::timeout);
+        blocked(bus,plain,Ownership::quarantined);
+      }
+    }
+    bus.words.clear();
+    blocked(bus,plain,Ownership::quarantined);
+  }
+}
+
+void no_download(const Rig& r, Pass pass, Stage where) {
+  CHECK((r.cycle.failure()->point == Point{pass,where}));
+  CHECK(r.cycle.failure()->cause == Cause{Error::timeout});
+  CHECK(r.cycle.chunks() == (pass == Pass::full ? 2u : 0u));
+  for (auto p : r.cycle.trace()) {
+    if (p.pass != pass) continue;
+    CHECK(p.stage != Stage::fwcmd_only && p.stage != Stage::sections &&
+          p.stage != Stage::wcpu && p.stage != Stage::ready);
+    if (where == Stage::idle) CHECK(p.stage != Stage::prepare);
+  }
+}
+
+void preflight() {
+  struct Busy { Reg reg; uint32_t bit; };
+  for (auto pass : {Pass::discovery,Pass::full}) {
+    for (auto busy : {Busy{Reg::busy1,0x100},Busy{Reg::busy1,0x40000},
+                      Busy{Reg::busy2,1},Busy{Reg::busy2,2},
+                      Busy{Reg::busy1,1},Busy{Reg::busy1,2}}) {
+      for (unsigned delay : {100u,101u,201u}) {
+        Rig r;
+        unsigned start = 0;
+        r.s.observe = [&](Point p) {
+          if (p == Point{pass,Stage::download}) {
+            start = r.bus.now;
+            r.bus.words[busy.reg] = busy.bit;
+            r.bus.clear_at_us[busy.reg] = start+delay;
+          }
+          if (p == Point{pass,Stage::idle}) CHECK(r.bus.now-start == 100);
+        };
+        CHECK(r.cycle.start(r.s) == (delay == 100));
+        if (delay > 100) no_download(r,pass,Stage::idle);
+        CHECK(r.cycle.shutdown() == (delay > 200 ? Error::timeout : Error::none));
+        CHECK(r.bus.ownership() == (delay > 200 ? Ownership::quarantined : Ownership::free));
+      }
+    }
+    for (auto delay : {std::optional<unsigned>{},std::optional{100u},std::optional{101u}}) {
+      Rig r;
+      auto& b = pass == Pass::full ? r.s.full : r.s.discovery;
+      b.bdram_us = delay;
+      unsigned start = 0;
+      r.s.observe = [&](Point p) {
+        if (p == Point{pass,Stage::prepare}) start = r.bus.now;
+        if (p == Point{pass,Stage::bdram}) CHECK(r.bus.now-start == 100);
+      };
+      CHECK(r.cycle.start(r.s) == (delay == 100));
+      if (delay != 100) no_download(r,pass,Stage::bdram);
+      CHECK(r.cycle.shutdown() == Error::none);
+    }
+    Rig x;
+    x.bus.fail_on = (pass == Pass::full ? 2*stop_a.size() : 0)+6;
+    CHECK(!x.cycle.start(x.s) && x.cycle.failure()->cause == Cause{Error::device_lost});
+    CHECK(x.cycle.stop_error() == Error::wrong_device && x.cycle.held());
+    blocked(x.bus,x.s,Ownership::quarantined);
+  }
+  Rig dual;
+  dual.bus.words[Reg::busy2] = 1;
+  dual.bus.fail_on = 18; // first cleanup update after five updates, TX1 and eleven TX2 reads
+  dual.bus.fault = Error::access_failed;
+  CHECK(!dual.cycle.start(dual.s));
+  no_download(dual,Pass::discovery,Stage::idle);
+  CHECK(dual.cycle.stop_error() == Error::access_failed && dual.cycle.held());
+  blocked(dual.bus,dual.s,Ownership::quarantined);
+
+  Rig unrelated;
+  unrelated.bus.words[Reg::busy1] = unrelated.bus.words[Reg::busy2] = 0x80000000u;
+  normal(unrelated);
 }
 
 void dependencies() {
@@ -178,7 +312,7 @@ void dependencies() {
   { Rig r; r.s.phycap = {}; r.rejected(Stage::board,axlab::efuse::Failure::phycap_size); }
   { Rig r; r.s.scc.scc_prerequisites = false;
     r.rejected(Stage::scc,axlab::buffers::Result::missing_dependency); }
-  { Rig r; r.s.depth = 1; r.rejected(Stage::queues,axlab::mailbox::Result::dependency); }
+  { Rig r; r.s.depth = 1; r.rejected(Stage::prepare,axlab::rings::Status::bad_depth); }
   { Rig r; r.ack[1] = 0; r.rejected(Stage::reply,axlab::mailbox::Result::unexpected); }
   { Rig r; r.s.ack_delay_us = 100; normal(r); }
   { Rig r; r.s.ack_delay_us = 101; r.rejected(Stage::reply,axlab::mailbox::Result::timeout); }
@@ -224,6 +358,10 @@ int main(int argc, char** argv) {
 #ifdef AX_REFERENCE_TABLES
     else if (argc == 2 && std::string_view(argv[1]) == "--linux") reference();
 #endif
+    else if (argc == 2 && std::string_view(argv[1]) == "--safety") {
+      ownership();
+      preflight();
+    }
     else return 2;
     std::cout << "PASS AX full offline bring-up and shutdown\n";
     return 0;

@@ -3,12 +3,14 @@
 #include "firmware.h"
 #include "mailbox.h"
 #include "rfk.h"
+#include <functional>
 
 namespace axlab::bringup {
 enum class Phase { cold, starting, simulated_ready, closed, quarantined };
 enum class Pass { discovery, full };
 enum class Stage {
-  identity, power_on, firmware, arm_stop, download, h2c_path, fwdl_path,
+  acquire, identity, power_on, firmware, arm_stop, download, idle, prepare,
+  bdram, fwcmd_only, h2c_path, fwdl_path,
   sections, wcpu, efuse, board, discovery_off, scc, queues, command,
   tx_page, reply, completion, rx, phy_rfk, ready
 };
@@ -25,6 +27,7 @@ struct Boot {
   power::Scenario power;
   buffers::Scenario download;
   std::array<mailbox::Sample,3> samples;
+  std::optional<unsigned> bdram_us = {};
 };
 struct Scenario {
   Boot discovery, full;
@@ -40,14 +43,18 @@ struct Scenario {
   std::span<const rfk::Sample> readings;
   unsigned ack_delay_us = 0;
   std::optional<Interrupt> interrupt = {};
+  std::function<void(Point)> observe = {}; // synchronous test interleaving
 };
-using Cause = std::variant<Error,fw::Error,buffers::Result,mailbox::Result,
+using Cause = std::variant<Ownership,Error,fw::Error,buffers::Result,mailbox::Result,
                            efuse::Failure,rings::Status,rings::Outcome,tables::Error,rfk::Status>;
 struct Failure { Point point; Cause cause; };
 
 class Cycle {
 public:
   explicit Cycle(MockPcie& bus) : bus_(bus) {}
+  ~Cycle();
+  Cycle(const Cycle&) = delete;
+  Cycle& operator=(const Cycle&) = delete;
   bool start(const Scenario&);
   Error shutdown();
   Phase phase() const { return phase_; }
@@ -73,6 +80,10 @@ private:
   bool fail(Stage, Cause);
   bool checkpoint(Stage);
   Error close_pass();
+  Error finish();
+  void quarantine() noexcept;
+  std::function<void(Point)> observe_;
+  bool owns_ = false;
 
   MockPcie& bus_;
   std::optional<Context> active_;

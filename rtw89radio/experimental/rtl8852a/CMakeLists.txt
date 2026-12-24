@@ -9,6 +9,7 @@ add_executable(rtl8852a_bringup_selftest bringup.cpp bringup_tests.cpp
                descriptors.cpp txwd.cpp mailbox.cpp efuse.cpp tables.cpp rfk.cpp)
 target_compile_features(rtl8852a_bringup_selftest PRIVATE cxx_std_20)
 add_test(NAME ax.bringup COMMAND rtl8852a_bringup_selftest)
+add_test(NAME ax.safety COMMAND rtl8852a_bringup_selftest --safety)
 if(MSVC)
   target_compile_options(rtl8852a_bringup_selftest PRIVATE /W4 /permissive- /utf-8)
 else()

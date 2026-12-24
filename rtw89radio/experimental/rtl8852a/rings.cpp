@@ -38,8 +38,44 @@ std::optional<Report> parse_report(std::span<const uint8_t> b) {
                 b[1] & 31u, b[0], (b[3] & 128) != 0};
 }
 
+// Integrated AX pre-init order from Linux v6.18 pci.c:3035-3109.
+// All indices and readiness samples are local to the fixture.
+Error Bank::preflight() {
+  if (gate_ != Gate::cold) return Error::invalid_state;
+  auto e = dma_.preflight();
+  if (e == Error::none) gate_ = Gate::idle;
+  return e;
+}
+
+Status Bank::prepare(unsigned depth) {
+  if (gate_ != Gate::idle) return Status::inactive;
+  if (depth < 2 || depth > 256) return Status::bad_depth;
+  for (auto& ring : rings_) ring.slots.resize(depth);
+  depth_ = depth;
+  gate_ = Gate::prepared;
+  return Status::ok;
+}
+
+Error Bank::reset_ram(std::optional<unsigned> delay) {
+  if (gate_ != Gate::prepared) return Error::invalid_state;
+  // pci.h RTW89_PCI_POLL_BDRAM_RST_CNT, 1 us resolution.
+  constexpr unsigned limit = 100;
+  const bool ready = delay && *delay <= limit;
+  bus_.advance_us(ready ? *delay : limit);
+  if (!ready) return Error::timeout;
+  gate_ = Gate::ram_ready;
+  return Error::none;
+}
+
+Error Bank::enable_fwcmd() {
+  if (gate_ != Gate::ram_ready || !config_.ready_for(power_,buffers::State::download_ready))
+    return Error::invalid_state;
+  gate_ = Gate::fwcmd_only;
+  return Error::none;
+}
+
 Status Bank::open(unsigned depth, uint64_t base, const Layout& layout) {
-  const bool armed = dma_.state() == State::modeled_active && !depth_;
+  const bool armed = dma_.state() == State::modeled_active && gate_ == Gate::fwcmd_only;
   if (!armed && dma_.state() != State::initial) return Status::inactive;
   if (layout != dual()) return Status::bad_layout;
   if (depth < 2 || depth > 256) return Status::bad_depth;
@@ -48,18 +84,24 @@ Status Bank::open(unsigned depth, uint64_t base, const Layout& layout) {
   if (!config_.ready_for(power_) ||
       power_.phase() != (armed ? power::Phase::bound : power::Phase::on))
     return Status::dependency;
-  // Allocate before binding, so allocation failure cannot strand a token.
+  if (armed) {
+    if (depth != depth_ || base != base_) return Status::dependency;
+    gate_ = Gate::data;
+    return Status::ok;
+  }
+  // Standalone fixture. Allocate before binding.
   std::array<Ring,15> prepared{};
   for (auto& ring : prepared) ring.slots.resize(depth);
-  if (!armed && dma_.adopt() != Error::none) return Status::dependency;
+  if (dma_.adopt() != Error::none) return Status::dependency;
   rings_.swap(prepared);
   depth_ = depth;
   base_ = base;
+  gate_ = Gate::data;
   return Status::ok;
 }
 
 bool Bank::active() const {
-  return depth_ && dma_.state() == State::modeled_active && bus_.identity() == lenovo &&
+  return gate_ == Gate::data && depth_ && dma_.state() == State::modeled_active && bus_.identity() == lenovo &&
          config_.ready_for(power_) && power_.phase() == power::Phase::bound;
 }
 

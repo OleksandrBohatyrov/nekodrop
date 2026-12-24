@@ -23,6 +23,7 @@ bool Cycle::fail(Stage stage, Cause why) {
 
 bool Cycle::checkpoint(Stage stage) {
   trace_.push_back({pass_,stage});
+  if (observe_) observe_(trace_.back());
   if (interrupt_ && interrupt_->after == trace_.back())
     return fail(stage,interrupt_->reason);
   return true;
@@ -46,6 +47,16 @@ bool Cycle::boot(const Scenario& s, const Boot& b) {
   auto result = session.configure(ctx.buffers,b.download);
   if (result != buffers::Result::ok) return fail(Stage::download,result);
   if (!checkpoint(Stage::download)) return false;
+
+  auto& bank = session.bank();
+  if (auto e = bank.preflight(); e != Error::none) return fail(Stage::idle,e);
+  if (!checkpoint(Stage::idle)) return false;
+  if (auto e = bank.prepare(s.depth); e != rings::Status::ok) return fail(Stage::prepare,e);
+  if (!checkpoint(Stage::prepare)) return false;
+  if (auto e = bank.reset_ram(b.bdram_us); e != Error::none) return fail(Stage::bdram,e);
+  if (!checkpoint(Stage::bdram)) return false;
+  if (auto e = bank.enable_fwcmd(); e != Error::none) return fail(Stage::fwcmd_only,e);
+  if (!checkpoint(Stage::fwcmd_only)) return false;
 
   auto poll = [&](Stage stage, mailbox::Sample sample) {
     auto r = session.poll(sample);
@@ -140,14 +151,36 @@ bool Cycle::run(const Scenario& s) {
 
 bool Cycle::start(const Scenario& s) {
   if (phase_ != Phase::cold) return false;
-  phase_ = Phase::starting;
-  interrupt_ = s.interrupt;
-  if (!run(s)) {
-    shutdown();
-    return false;
+  auto expected = Ownership::free;
+  if (!bus_.owner_.compare_exchange_strong(expected,Ownership::occupied)) {
+    phase_ = Phase::closed;
+    return fail(Stage::acquire,expected);
   }
-  phase_ = Phase::simulated_ready;
-  return true;
+  owns_ = true;
+  phase_ = Phase::starting;
+  try {
+    interrupt_ = s.interrupt;
+    observe_ = s.observe;
+    const bool ready = run(s);
+    observe_ = {};
+    if (!ready) finish();
+    else phase_ = Phase::simulated_ready;
+    return ready;
+  } catch (...) {
+    quarantine();
+    throw;
+  }
+}
+
+Cycle::~Cycle() {
+  if (owns_) quarantine();
+}
+
+void Cycle::quarantine() noexcept {
+  if (stop_error_ == Error::none) stop_error_ = Error::invalid_state;
+  phase_ = Phase::quarantined;
+  bus_.owner_.store(Ownership::quarantined);
+  owns_ = false;
 }
 
 Error Cycle::close_pass() {
@@ -168,8 +201,23 @@ Error Cycle::close_pass() {
 
 Error Cycle::shutdown() {
   if (phase_ == Phase::closed || phase_ == Phase::quarantined) return stop_error_;
-  if (stop_error_ == Error::none) stop_error_ = close_pass();
-  phase_ = stop_error_ == Error::none ? Phase::closed : Phase::quarantined;
+  if (phase_ == Phase::starting) return Error::invalid_state;
+  return finish();
+}
+
+Error Cycle::finish() {
+  try {
+    if (stop_error_ == Error::none) stop_error_ = close_pass();
+  } catch (...) {
+    quarantine();
+    throw;
+  }
+  if (stop_error_ != Error::none) quarantine();
+  else {
+    phase_ = Phase::closed;
+    if (owns_) bus_.owner_.store(Ownership::free);
+    owns_ = false;
+  }
   return stop_error_;
 }
 } // namespace axlab::bringup

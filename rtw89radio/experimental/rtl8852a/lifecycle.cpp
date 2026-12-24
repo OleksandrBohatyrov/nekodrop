@@ -14,6 +14,16 @@ Error wait_idle(PcieTransport& bus, Step step) {
     bus.advance_us(10);
   }
 }
+
+Error quiesce(PcieTransport& bus) {
+  if (bus.identity() != lenovo) return Error::wrong_device;
+  for (const auto step : stop_a) {
+    auto e = step.action == Action::poll ? wait_idle(bus, step)
+                                         : bus.registers().update(step);
+    if (e != Error::none) return e;
+  }
+  return Error::none;
+}
 } // namespace
 
 Error DmaModel::adopt() {
@@ -29,21 +39,18 @@ Error DmaModel::adopt() {
   return Error::none;
 }
 
+Error DmaModel::preflight() {
+  if (state_ != State::modeled_active) return Error::invalid_state;
+  return quiesce(bus_); // Keep the stop obligation even on failure.
+}
+
 Error DmaModel::shutdown() {
   if (state_ == State::closed) return Error::none;
   if (state_ == State::quarantined) return failure_;
   if (state_ != State::modeled_active) return Error::invalid_state;
   state_ = State::stopping;
 
-  if (bus_.identity() != lenovo) {
-    failure_ = Error::wrong_device;
-  } else {
-    for (const auto step : stop_a) {
-      failure_ = step.action == Action::poll ? wait_idle(bus_, step)
-                                             : bus_.registers().update(step);
-      if (failure_ != Error::none) break;
-    }
-  }
+  failure_ = quiesce(bus_);
   if (failure_ == Error::none) failure_ = power_.after_idle();
   else power_.dma_failed(failure_);
   if (failure_ != Error::none) {

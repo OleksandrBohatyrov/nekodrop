@@ -58,6 +58,7 @@ Result Session::poll(Sample s) {
   if (phase_ != Phase::h2c_path && phase_ != Phase::fwdl_path && phase_ != Phase::init)
     return Result::bad_state;
   if (bus_.identity() != lenovo) return fail(Result::lost);
+  if (held() && bank().gate_ != rings::Gate::fwcmd_only) return fail(Result::dependency);
   if (!config_.ready_for(power_,buffers::State::download_ready) ||
       power_.phase() != (held() ? power::Phase::bound : power::Phase::on))
     return fail(Result::dependency);

@@ -70,6 +70,7 @@ public:
 
   // Adopt a synthetic "already running" fixture, never start a radio.
   Error adopt();
+  Error preflight();
   Error shutdown();
   State state() const { return state_; }
   bool holds_token() const { return holds_token_; }

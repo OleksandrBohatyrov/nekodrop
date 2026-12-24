@@ -3,10 +3,14 @@
 #include "lifecycle.h"
 
 #include <cstddef>
+#include <atomic>
 #include <map>
 #include <vector>
 
 namespace axlab {
+
+namespace bringup { class Cycle; }
+enum class Ownership { free, occupied, quarantined };
 
 struct MockPcie final : PcieTransport, Registers {
   Identity id = lenovo;
@@ -39,7 +43,12 @@ struct MockPcie final : PcieTransport, Registers {
     return apply({Action::poll, reg, 0}, value);
   }
 
+  Ownership ownership() const { return owner_.load(); }
+
 private:
+  friend class bringup::Cycle;
+  // The object, not its mutable PCI tuple, identifies one synthetic device.
+  std::atomic<Ownership> owner_{Ownership::free};
   Error apply(Step step, uint32_t& value) {
     Error status = Error::none;
     if (static_cast<uint32_t>(step.reg) + sizeof(uint32_t) > bytes)

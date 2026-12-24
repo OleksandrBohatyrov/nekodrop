@@ -38,6 +38,7 @@ struct Indices {
 
 // Owns only a symbolic DMA lifecycle. RX publish models a device arrival,
 // TX publish a host submission. A ticket identifies a slot in this bank.
+enum class Gate { cold, idle, prepared, ram_ready, fwcmd_only, data };
 class Bank {
 public:
   Bank(MockPcie& bus, power::Model& power, const buffers::Simulation& config)
@@ -50,7 +51,13 @@ public:
   Error shutdown();
   bool held() const { return dma_.holds_token(); }
 private:
+  friend class bringup::Cycle;
   friend class TxPages;
+  Gate gate_ = Gate::cold;
+  Error preflight();
+  Status prepare(unsigned depth);
+  Error reset_ram(std::optional<unsigned> delay);
+  Error enable_fwcmd();
   friend class mailbox::Session;
   // Early symbolic ownership for partial MAC init. No queue is usable yet.
   Error arm() { return dma_.adopt(); }
