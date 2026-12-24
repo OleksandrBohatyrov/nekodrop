@@ -28,6 +28,7 @@ void client_session(HANDLE endpoint, std::string_view mode) {
   CHECK(GetFileType(endpoint) == FILE_TYPE_PIPE);
   const bool owl = mode.starts_with("owl_");
   const bool pair = mode.starts_with("pair_");
+  const bool ip = mode == "pair_ip";
   CHECK(pair || owl || mode == "exchange" || mode == "queue_limit" || mode == "version" || mode == "truncated" ||
         mode == "oversized" || mode == "replacement");
   Rig r;
@@ -51,32 +52,46 @@ void client_session(HANDLE endpoint, std::string_view mode) {
         uint16_t length = 0;
         transfer(input,reinterpret_cast<uint8_t*>(&length),sizeof(length),false);
         if (pair && !length) {
-          CHECK(count >= (mode == "pair_relay" ? 2u : 3u));
+          CHECK(count >= (ip || mode == "pair_relay" ? 2u : 3u));
           auto idle = read_command(endpoint);
           CHECK(idle.size() == 9 && idle[0] == RADIO_LINK_SET_CHANNEL && !idle[8]);
           CHECK(radio.command(idle) == link::Status::ok);
           break;
         }
         ++count;
-        CHECK(count <= (mode == "pair_relay" ? 65u : 32u));
+        CHECK(count <= (ip ? 257u : mode == "pair_relay" ? 65u : 32u));
         CHECK(length >= 40 && length <= 2048);
         Wire packet(16+length,0);
         packet[0] = static_cast<uint8_t>(length);
         packet[1] = static_cast<uint8_t>(length >> 8);
         transfer(input,packet.data()+16,length,false);
         const bool data = pair && count > 2;
+        auto receive_data = [&] {
+          return ip ? radio.receive_virtual_ip(packet,149,-42)
+                    : radio.receive_virtual_data(packet,149,-42);
+        };
         if (data && count == 3) {
           CHECK(length >= 80);
           CHECK(std::get<link::Status>(radio.receive(packet,149,-42)) == link::Status::bad_frame);
           for (size_t pos : {4u,16u,24u,38u,44u}) {
             packet[16+pos] ^= 2;
-            auto rejected = radio.receive_virtual_data(packet,149,-42);
+            auto rejected = receive_data();
             CHECK(std::get<link::Status>(rejected) ==
                   (pos < 24 ? link::Status::filtered : link::Status::bad_frame));
             packet[16+pos] ^= 2;
           }
         }
-        auto result = data ? radio.receive_virtual_data(packet,149,-42)
+        if (ip && count == 3) {
+          CHECK(std::get<link::Status>(radio.receive_virtual_data(packet,149,-42)) == link::Status::bad_frame);
+          const auto protocol = packet[16+46];
+          packet[16+46] = 253;
+          CHECK(std::get<link::Status>(receive_data()) == link::Status::bad_frame);
+          packet[16+46] = protocol;
+          packet[16+63] ^= 1;
+          CHECK(std::get<link::Status>(receive_data()) == link::Status::filtered);
+          packet[16+63] ^= 1;
+        }
+        auto result = data ? receive_data()
                            : radio.receive(packet,149,mode == "owl_weak" ? -90 : -42);
         CHECK(std::holds_alternative<link::Reception>(result));
         auto& rx = std::get<link::Reception>(result);

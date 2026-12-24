@@ -62,7 +62,9 @@ def send(stream, packet):
     stream.flush()
 
 
-def relay(nodes, radios, probe):
+def relay(nodes, radios, mode):
+    ip = mode in ("ip", "ip_probe")
+    limit = 1280 if ip else 1024
     for _ in range(2):  # PSF, MIF
         for i in range(2):
             send(radios[1-i].stdin, read_packet(nodes[i].stdout, 2048))
@@ -71,23 +73,32 @@ def relay(nodes, radios, probe):
         send(nodes[i].stdin, packet)
         send(radios[1-i].stdin, read_packet(nodes[i].stdout, 2048))
         send(nodes[1-i].stdin, b"\xff\xff")
-        decoded = read_packet(nodes[1-i].stdout, 1024)
+        decoded = read_packet(nodes[1-i].stdout, limit)
         if decoded != packet:
             raise RuntimeError("OWL payload mismatch")
         return decoded
 
-    if probe:
+    if mode == "ip_probe":
+        # Transport-only boundary fixture. smoltcp tests validate checksums.
+        for i in range(2):
+            src, dst = (1, 7) if i == 0 else (7, 1)
+            for protocol, length in ((17, 48), (6, 1280)):
+                addr = b"\xfe\x80" + bytes(13)
+                data = (b"\x60\0\0\0" + (length-40).to_bytes(2, "big") + bytes([protocol, 64])
+                        + addr + bytes([src]) + addr + bytes([dst]) + bytes(length-40))
+                forward(i, length.to_bytes(2, "little") + data)
+    elif mode == "probe":
         for i in range(2):
             for data in (b"\x00", bytes(range(256))*4):
                 forward(i, len(data).to_bytes(2, "little") + data)
     else:
-        for _ in range(64):
+        for _ in range(256 if ip else 64):
             direction = sys.stdin.buffer.read(1)
             if direction == b".":
                 break
             if direction not in (b"A", b"B"):
                 raise ValueError("invalid relay direction")
-            packet = read_packet(sys.stdin.buffer, 1024)
+            packet = read_packet(sys.stdin.buffer, limit)
             send(sys.stdout.buffer, forward(int(direction == b"B"), packet))
         else:
             raise ValueError("relay budget exhausted")
@@ -106,12 +117,13 @@ def run(backend, client, mode):
 
         with ExitStack() as handles:
             server, peer = private_pipe(handles)
-            if mode in ("relay", "probe"):
+            if mode in ("relay", "probe", "ip", "ip_probe"):
+                kind = "ip" if mode.startswith("ip") else "relay"
                 other, second = private_pipe(handles)
-                nodes = [start(launch(client, handle, "pair_" + side + "relay",
+                nodes = [start(launch(client, handle, "pair_" + side + kind,
                                       subprocess.PIPE, subprocess.PIPE))
                          for handle, side in ((peer, "a"), (second, "b"))]
-                radios = [start(launch(backend, handle, "pair_relay", subprocess.PIPE,
+                radios = [start(launch(backend, handle, "pair_" + kind, subprocess.PIPE,
                                        subprocess.DEVNULL)) for handle in (server, other)]
             elif mode.startswith("pair_"):
                 other, second = private_pipe(handles)
@@ -131,13 +143,13 @@ def run(backend, client, mode):
                 start(launch(backend, server, mode, frames))
                 start(launch(client, peer, mode))
         # Parent copies must close before either peer waits for EOF.
-        if mode in ("relay", "probe"):
+        if mode in ("relay", "probe", "ip", "ip_probe"):
             # Bound blocking reads even when the parent abandons a session.
             guard = threading.Timer(30, lambda: [stop(p) for p in processes])
             guard.daemon = True
             guard.start()
             children.callback(guard.cancel)
-            relay(nodes, radios, mode == "probe")
+            relay(nodes, radios, mode)
         deadline = time.monotonic() + 15
         for proc in processes:
             if proc.wait(timeout=max(0, deadline - time.monotonic())) != 0:

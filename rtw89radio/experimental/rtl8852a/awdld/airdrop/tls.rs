@@ -83,7 +83,14 @@ impl Peer {
                 }
             }
         };
-        let (_, result, _) = tokio::join!(link.bridge(left, right), ENDPOINT.scope(slot, client), accept);
+        let transport = async {
+            if let Some(fault) = link.1 {
+                super::network::tcp(link, left, right, self.port, scenario, fault).await;
+            } else {
+                link.bridge(left, right).await;
+            }
+        };
+        let (_, result, _) = tokio::join!(transport, ENDPOINT.scope(slot, client), accept);
         assert!(!self.incoming.busy());
         result
     }
@@ -170,7 +177,7 @@ pub(super) async fn exercise(link: &mut Link, addr: Ipv6Addr, settings: Settings
 
 async fn run(scenario: Scenario) {
     let case = if scenario == Scenario::Accept { Case::Accept } else { Case::NoAsk };
-    tokio::time::timeout(Duration::from_secs(25), session(case, Some(scenario))).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(25), session(case, Some(scenario), None)).await.unwrap();
 }
 
 #[tokio::test]

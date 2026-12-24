@@ -13,6 +13,8 @@ use tokio::process::{Child, Command};
 
 #[path = "ax_tls.rs"]
 pub(super) mod tls;
+#[path = "ax_network.rs"]
+mod network;
 
 const WAIT: Duration = Duration::from_secs(10);
 const TID: &str = "00000000-0000-4000-8000-000000000003";
@@ -20,19 +22,20 @@ const NAME: &str = "virtual.bin";
 const A: u8 = b'A';
 const B: u8 = b'B';
 
-struct Link(Child);
+struct Link(Child, Option<network::Fault>);
 
 impl Link {
-    fn open() -> Self {
+    fn open(network: Option<network::Fault>) -> Self {
+        let mode = if network.is_some() { "ip" } else { "relay" };
         let child = Command::new("python")
             .args(["-I", &std::env::var("AX_RUN").unwrap(),
-                   &std::env::var("AX_BACKEND").unwrap(), &std::env::var("AX_CLIENT").unwrap(), "relay"])
+                   &std::env::var("AX_BACKEND").unwrap(), &std::env::var("AX_CLIENT").unwrap(), mode])
             .stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true).spawn().unwrap();
-        Self(child)
+        Self(child, network)
     }
 
     async fn pass(&mut self, from: u8, data: &[u8]) -> Vec<u8> {
-        assert!((1..=1024).contains(&data.len()));
+        assert!((1..=1280).contains(&data.len()));
         let tx = self.0.stdin.as_mut().unwrap();
         tx.write_u8(from).await.unwrap();
         tx.write_u16_le(data.len() as u16).await.unwrap();
@@ -44,6 +47,11 @@ impl Link {
         rx.read_exact(&mut bytes).await.unwrap();
         assert_eq!(bytes, data);
         bytes
+    }
+
+    async fn dns(&mut self, from: u8, data: &[u8]) -> Vec<u8> {
+        if self.1.is_some() { network::udp(self, from, data).await }
+        else { self.pass(from, data).await }
     }
 
     async fn close(mut self) {
@@ -75,15 +83,15 @@ impl Link {
 async fn discover(link: &mut Link) -> (mdns::Instances, mdns::Service, Ipv6Addr) {
     let addr: Ipv6Addr = "fe80::7".parse().unwrap();
     let mut seen = mdns::Instances::new(receiver::SERVICE_TYPE);
-    let query = link.pass(A, &mdns::query_qu(&seen.questions())).await;
+    let query = link.dns(A, &mdns::query_qu(&seen.questions())).await;
     let (questions, unicast) = mdns::questions(&query);
     assert!(unicast && questions.contains(&(receiver::SERVICE_TYPE.to_string(), 12)));
     let wrong = mdns::Service::new("_other._tcp.local", "other", "other.local", addr, 123, "x");
-    seen.feed(&link.pass(B, &wrong.response(true)).await, addr);
+    seen.feed(&link.dns(B, &wrong.response(true)).await, addr);
     assert!(seen.devices(WAIT).is_empty());
     let service = mdns::Service::new(receiver::SERVICE_TYPE, "020000000007", "020000000007.local",
                                     addr, receiver::DEFAULT_PORT, &format!("flags={}", receiver::DEFAULT_FLAGS));
-    let answer = link.pass(B, &service.response(true)).await;
+    let answer = link.dns(B, &service.response(true)).await;
     assert!(!seen.feed(&answer[..11], addr));
     assert!(seen.devices(WAIT).is_empty());
     for _ in 0..2 {
@@ -141,9 +149,9 @@ async fn send<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     assert_eq!(response.status(), if case == Case::Accept { 200 } else { receiver::DECLINED_STATUS });
 }
 
-async fn session(case: Case, secure: Option<tls::Scenario>) {
+async fn session(case: Case, secure: Option<tls::Scenario>, network: Option<network::Fault>) {
     assert!(std::env::var_os("NEKODROP_IDENTITY").is_none());
-    let mut link = Link::open();
+    let mut link = Link::open(network);
     let (mut seen, service, addr) = discover(&mut link).await;
     let dest = std::env::temp_dir().join(format!("ax-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir(&dest).unwrap();
@@ -153,7 +161,15 @@ async fn session(case: Case, secure: Option<tls::Scenario>) {
         max_receive_percent: 30, interface_index: 0, preserve_timestamps: false, original_media: false,
     }));
     let incoming = Incoming::new(Events::stdout(), settings.clone());
-    let bytes: Vec<u8> = (0..4097u32).map(|i| (i.wrapping_mul(2654435761) >> 24) as u8).collect();
+    let bytes: Vec<u8> = if network.is_some() {
+        // Reproducible, poorly compressible data spans multiple TCP segments.
+        use rand::{RngCore, SeedableRng};
+        let mut data = vec![0; 8193];
+        rand::rngs::StdRng::seed_from_u64(8852).fill_bytes(&mut data);
+        data
+    } else {
+        (0..4097u32).map(|i| (i.wrapping_mul(2654435761) >> 24) as u8).collect()
+    };
     if let Some(scenario) = secure {
         tls::exercise(&mut link, addr, settings, incoming.clone(), &bytes, scenario).await;
     } else {
@@ -175,7 +191,7 @@ async fn session(case: Case, secure: Option<tls::Scenario>) {
     }
     assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 0);
     std::fs::remove_dir(dest).unwrap();
-    assert!(seen.feed(&link.pass(B, &service.response(false)).await, addr));
+    assert!(seen.feed(&link.dns(B, &service.response(false)).await, addr));
     assert!(seen.devices(WAIT).is_empty());
     link.close().await;
 }
@@ -189,7 +205,7 @@ async fn decide(incoming: &Incoming, case: Case) {
 }
 
 async fn run(case: Case) {
-    tokio::time::timeout(Duration::from_secs(25), session(case, None)).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(25), session(case, None, None)).await.unwrap();
 }
 
 #[tokio::test]

@@ -51,5 +51,23 @@ code = code.replace("use tokio::net::TcpStream;", "")
 code = code.replace("Ipv6Addr, SocketAddr, SocketAddrV6", "Ipv6Addr")
 code = code.replace("is_web_link, tune_socket, DEFAULT_MODEL", "is_web_link, DEFAULT_MODEL")
 sender.write_text(code + '\n#[cfg(test)]\n#[path = "ax_session.rs"]\nmod ax_session;\n', encoding="utf-8")
-for name in ("session", "tls"):
+for name in ("session", "tls", "network"):
     shutil.copyfile(Path(__file__).with_name(name + ".rs"), src / f"ax_{name}.rs")
+
+# Extend only the detached workspace. Keep Cargo --locked for every dependency.
+with (src.parent / "Cargo.toml").open("a", encoding="utf-8") as out:
+    out.write("""
+[dev-dependencies.smoltcp]
+version = "=0.12.0"
+default-features = false
+features = ["std", "medium-ip", "proto-ipv6", "socket-tcp", "socket-udp"]
+""")
+lock = root / "rust/Cargo.lock"
+code = lock.read_text(encoding="utf-8")
+start = code.index('name = "nekodrop-airdrop"')
+end = code.index("[[package]]", start)
+if 'name = "smoltcp"' in code or ' "socket2 0.5.10",' not in code[start:end]:
+    sys.exit("Review offline network dependency pins")
+code = code[:start] + code[start:end].replace(' "socket2 0.5.10",', ' "smoltcp",\n "socket2 0.5.10",') + code[end:]
+lock.write_text(code + "\n" + Path(__file__).with_name("network.lock").read_text(encoding="utf-8"),
+                encoding="utf-8")

@@ -145,19 +145,21 @@ static int read_record(struct node *n, unsigned round, struct file *file,
 
 /* The controller chooses a direction and supplies only application bytes.
  * The peer returns bytes from OWL's decoded Ethernet packet. */
-static int relay(struct node *n, uint64_t time) {
+static int relay(struct node *n, uint64_t time, int raw_ip) {
     CHECK(_setmode(_fileno(stdin),_O_BINARY) != -1);
-    for (unsigned step=0; step<64; ++step) {
+    for (unsigned step=0; step<(raw_ip ? 256u : 64u); ++step) {
         uint16_t len;
         CHECK(fread(&len,sizeof(len),1,stdin) == 1);
         if (!len) return 0;
         advance_clock(time += 65536);
-        uint8_t ip[40+1024], frame[RADIO_CLIENT_MAX_FRAME] = {0};
+        uint8_t ip[1280], frame[RADIO_CLIENT_MAX_FRAME] = {0};
+        unsigned offset = raw_ip ? 0 : 40;
+        unsigned limit = raw_ip ? 1280 : 1024;
         if (len != UINT16_MAX) {
-            CHECK(len <= 1024 && fread(ip+40,1,len,stdin) == len);
-            ipv6(ip,n->id,n->peer,len);
+            CHECK(len <= limit && fread(ip+offset,1,len,stdin) == len);
+            if (!raw_ip) ipv6(ip,n->id,n->peer,len);
             int size = awdl_init_full_data_frame(frame,&n->self,&n->other,ip,
-                                                40+len,&n->state,&n->wifi);
+                                                offset+len,&n->state,&n->wifi);
             CHECK(!emit(frame,size));
             continue;
         }
@@ -171,14 +173,15 @@ static int relay(struct node *n, uint64_t time) {
         int result = awdl_rx(input,&out,&n->state);
         buf_free(input);
         CHECK(result == RX_OK && packet && out.next == &packet+1);
-        CHECK(buf_len(packet) > 54 && buf_len(packet) <= 54+1024);
+        CHECK(buf_len(packet) > 54 && (unsigned)buf_len(packet) <= 14+offset+limit);
         const uint8_t *eth = buf_data(packet);
-        len = (uint16_t)(buf_len(packet)-54);
-        ipv6(ip,n->peer,n->id,len);
+        len = (uint16_t)(buf_len(packet)-14-offset);
+        if (!raw_ip) ipv6(ip,n->peer,n->id,len);
         CHECK(!memcmp(eth,&n->self,6) && !memcmp(eth+6,&n->other,6));
-        CHECK(eth[12] == 0x86 && eth[13] == 0xdd && !memcmp(eth+14,ip,40));
+        CHECK(eth[12] == 0x86 && eth[13] == 0xdd);
+        if (!raw_ip) CHECK(!memcmp(eth+14,ip,40));
         CHECK(fwrite(&len,sizeof(len),1,stdout) == 1);
-        CHECK(fwrite(eth+54,1,len,stdout) == len && !fflush(stdout));
+        CHECK(fwrite(eth+14+offset,1,len,stdout) == len && !fflush(stdout));
         buf_free(packet);
     }
     return 1;
@@ -206,8 +209,8 @@ int exchange_files(const char *mode, struct radio_client *client, unsigned id) {
     struct awdl_peer *found = NULL;
     CHECK(awdl_peer_get(n.state.peers.peers,&n.other,&found) == PEERS_OK);
     CHECK(found && found->is_valid && found->sent_mif);
-    if (!strcmp(mode,"relay")) {
-        CHECK(!relay(&n,time));
+    if (!strcmp(mode,"relay") || !strcmp(mode,"ip")) {
+        CHECK(!relay(&n,time,!strcmp(mode,"ip")));
         const uint8_t idle = 0;
         CHECK(!radio_client_send(client,RADIO_LINK_SET_CHANNEL,&idle,1));
         awdl_peers_free(n.state.peers.peers);

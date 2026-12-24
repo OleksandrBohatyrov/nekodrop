@@ -75,14 +75,19 @@ Status Offline::command(fw::Bytes message) {
 }
 
 Result Offline::receive(fw::Bytes bytes, uint8_t channel, int8_t dbm) {
-  return receive_frame(bytes,channel,dbm,false);
+  return receive_frame(bytes,channel,dbm,Frame::action);
 }
 
 Result Offline::receive_virtual_data(fw::Bytes bytes, uint8_t channel, int8_t dbm) {
-  return receive_frame(bytes,channel,dbm,true);
+  return receive_frame(bytes,channel,dbm,Frame::fixture);
 }
 
-Result Offline::receive_frame(fw::Bytes bytes, uint8_t channel, int8_t dbm, bool data) {
+Result Offline::receive_virtual_ip(fw::Bytes bytes, uint8_t channel, int8_t dbm) {
+  return receive_frame(bytes,channel,dbm,Frame::ip);
+}
+
+Result Offline::receive_frame(fw::Bytes bytes, uint8_t channel, int8_t dbm, Frame kind) {
+  const bool data = kind != Frame::action;
   if (auto state = check(); state != Status::ok) return state;
   if (channel != channel_) return Status::wrong_channel;
   if (dbm < -110 || dbm > 0) return Status::malformed;
@@ -109,8 +114,23 @@ Result Offline::receive_frame(fw::Bytes bytes, uint8_t channel, int8_t dbm, bool
         (frame[10] & 1) || matches(frame.subspan(10),Mac{}) || matches(frame.subspan(10),address_) ||
         !std::equal(std::begin(prefix),std::end(prefix),frame.begin()+24) ||
         frame[36] || frame[37] || frame[38] != 0x86 || frame[39] != 0xdd ||
-        (frame[40] >> 4) != 6 || frame[46] != 253 ||
+        (frame[40] >> 4) != 6 ||
         frame.size()-80 != (size_t{frame[44]} << 8) + frame[45]) return Status::bad_frame;
+    if (kind == Frame::ip) {
+      // Only fixed virtual unicast endpoints. The stack verifies transport checksums.
+      const auto ip = frame.subspan(40);
+      if (ip.size() > 1280 || !ip[7] || (ip[6] != 6 && ip[6] != 17) ||
+          ip.size() < (ip[6] == 6 ? 60u : 48u)) return Status::bad_frame;
+      const uint8_t dst = address_[5];
+      if (dst != 1 && dst != 7) return Status::filtered;
+      const auto src = static_cast<uint8_t>(8-dst);
+      std::array<uint8_t,16> expected{0xfe,0x80};
+      expected.back() = src;
+      if (!matches(frame.subspan(10),Mac{2,0,0,0,0,src}) ||
+          !std::equal(expected.begin(),expected.end(),ip.begin()+8)) return Status::filtered;
+      expected.back() = dst;
+      if (!std::equal(expected.begin(),expected.end(),ip.begin()+24)) return Status::filtered;
+    } else if (frame[46] != 253) return Status::bad_frame;
     rtw89::radiotap::append_rx_wire(frame,dbm,channel_,out.wire);
     if (out.wire.empty()) return Status::bad_frame;
     return out;
