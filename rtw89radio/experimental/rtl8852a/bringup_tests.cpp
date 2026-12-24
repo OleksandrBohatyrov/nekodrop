@@ -413,7 +413,7 @@ using Wire = link::Wire;
 Wire action_rx() {
   Wire frame(40,0);
   frame[0] = 0xd0;
-  std::fill_n(frame.begin()+4,6,0xff);
+  std::fill_n(frame.begin()+4,6,uint8_t{0xff});
   frame[10] = 2;
   frame[15] = 7;
   constexpr uint8_t bssid[]{0,0x25,0,0xff,0x94,0x73};
@@ -506,7 +506,7 @@ void link_tests() {
   Wire filter{5,0,0,0,6,0,0,0,2,0,0,0,0,1};
   CHECK(radio.command(filter) == Status::ok);
   reject(packet,Status::filtered);
-  std::fill(filter.begin()+8,filter.end(),0);
+  std::fill(filter.begin()+8,filter.end(),uint8_t{0});
   CHECK(radio.command(filter) == Status::ok);
   for (size_t i=0; i<packet.size(); ++i)
     reject(axlab::fw::Bytes(packet).first(i),Status::bad_frame);
