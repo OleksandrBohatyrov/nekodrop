@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tomllib
 
 root = Path(sys.argv[1]).resolve()
 if (os.environ.get("GITHUB_ACTIONS") != "true" or
@@ -69,5 +70,28 @@ end = code.index("[[package]]", start)
 if 'name = "smoltcp"' in code or ' "socket2 0.5.10",' not in code[start:end]:
     sys.exit("Review offline network dependency pins")
 code = code[:start] + code[start:end].replace(' "socket2 0.5.10",', ' "smoltcp",\n "socket2 0.5.10",') + code[end:]
-lock.write_text(code + "\n" + Path(__file__).with_name("network.lock").read_text(encoding="utf-8"),
-                encoding="utf-8")
+expected = code + "\n" + Path(__file__).with_name("network.lock").read_text(encoding="utf-8")
+lock.write_text(expected, encoding="utf-8")
+
+# Let Cargo serialize the augmented lock in its canonical workspace order.
+# This resolves metadata only. Fail before compilation on any graph change.
+subprocess.run(["cargo", "tree", "-p", "nekodrop-airdrop", "--depth", "0"],
+               cwd=lock.parent, check=True)
+
+
+def graph(text):
+    packages = tomllib.loads(text)["package"]
+    for package in packages:
+        if "dependencies" in package:
+            package["dependencies"].sort()
+    return sorted(packages, key=lambda p: (p["name"], p["version"], p.get("source", "")))
+
+
+before = graph(expected)
+after = graph(lock.read_text(encoding="utf-8"))
+if before != after:
+    for label, rows, other in (("expected", before, after), ("resolved", after, before)):
+        for package in rows:
+            if package not in other:
+                print(label, package)
+    sys.exit("Unexpected change to the locked test dependency graph")
