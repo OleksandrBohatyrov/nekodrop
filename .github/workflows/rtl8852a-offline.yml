@@ -5,6 +5,8 @@ on:
     paths:
       - '.github/workflows/rtl8852a-offline.yml'
       - 'rtw89radio/experimental/rtl8852a/**'
+      - 'rust/crates/nekodrop-airdrop/**'
+      - 'rust/Cargo.lock'
       - 'rtw89radio/src/rtw89_txrx.h'
       - 'radiocommon/include/awdl_rate.h'
       - 'rtw89radio/src/rtw89_radiotap.h'
@@ -18,6 +20,8 @@ on:
     paths:
       - '.github/workflows/rtl8852a-offline.yml'
       - 'rtw89radio/experimental/rtl8852a/**'
+      - 'rust/crates/nekodrop-airdrop/**'
+      - 'rust/Cargo.lock'
       - 'rtw89radio/src/rtw89_txrx.h'
       - 'radiocommon/include/awdl_rate.h'
       - 'rtw89radio/src/rtw89_radiotap.h'
@@ -34,7 +38,7 @@ permissions:
 jobs:
   rtl8852a-offline:
     runs-on: windows-2025
-    timeout-minutes: 10
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -119,3 +123,22 @@ jobs:
         run: cmake --build build/ax --config Release
       - name: Test AX fixtures and compare with devourer
         run: ctest --test-dir build/ax -C Release --output-on-failure --no-tests=error
+      - name: Test NekoDrop discovery and consent over virtual OWL
+        if: hashFiles('rtw89radio/experimental/rtl8852a/awdld/airdrop/session.rs') != ''
+        shell: pwsh
+        run: |
+          $lab = "$pwd/rtw89radio/experimental/rtl8852a/awdld"
+          $copy = "$env:RUNNER_TEMP/ax-airdrop"
+          git worktree add --detach $copy HEAD
+          if ($LASTEXITCODE) { throw 'Cannot isolate Rust test sources' }
+          python -I "$lab/airdrop/prepare.py" $copy
+          if ($LASTEXITCODE) { throw 'Review AirDrop test adapter' }
+          $env:AX_RUN = "$lab/run.py"
+          $env:AX_BACKEND = "$pwd/build/ax/Release/rtl8852a_bringup_selftest.exe"
+          $env:AX_CLIENT = "$pwd/build/ax/owl-build/owl_client.exe"
+          Remove-Item Env:NEKODROP_IDENTITY -ErrorAction SilentlyContinue
+          Set-Location "$copy/rust"
+          cargo test --locked -p nekodrop-airdrop --lib sender::ax_session:: -- --test-threads=1 --nocapture | Tee-Object -Variable report
+          if ($LASTEXITCODE -or !($report -match 'test result: ok\. 4 passed; 0 failed')) {
+            throw 'All four virtual AirDrop sessions are required'
+          }

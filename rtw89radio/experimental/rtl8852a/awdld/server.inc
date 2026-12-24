@@ -51,14 +51,14 @@ void client_session(HANDLE endpoint, std::string_view mode) {
         uint16_t length = 0;
         transfer(input,reinterpret_cast<uint8_t*>(&length),sizeof(length),false);
         if (pair && !length) {
-          CHECK(count >= 3);
+          CHECK(count >= (mode == "pair_relay" ? 2u : 3u));
           auto idle = read_command(endpoint);
           CHECK(idle.size() == 9 && idle[0] == RADIO_LINK_SET_CHANNEL && !idle[8]);
           CHECK(radio.command(idle) == link::Status::ok);
           break;
         }
         ++count;
-        CHECK(count <= 32);
+        CHECK(count <= (mode == "pair_relay" ? 65u : 32u));
         CHECK(length >= 40 && length <= 2048);
         Wire packet(16+length,0);
         packet[0] = static_cast<uint8_t>(length);

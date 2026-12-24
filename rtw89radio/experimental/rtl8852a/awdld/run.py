@@ -7,6 +7,7 @@ import os
 import secrets
 import subprocess
 import sys
+import threading
 import time
 
 
@@ -43,6 +44,57 @@ def private_pipe(handles):
     return server, peer
 
 
+def read_packet(stream, maximum):
+    header = stream.read(2)
+    if len(header) != 2:
+        raise EOFError("missing relay length")
+    length = int.from_bytes(header, "little")
+    if not 0 < length <= maximum:
+        raise ValueError(f"invalid relay length {length}")
+    body = stream.read(length)
+    if len(body) != length:
+        raise EOFError("partial relay packet")
+    return header + body
+
+
+def send(stream, packet):
+    stream.write(packet)
+    stream.flush()
+
+
+def relay(nodes, radios, probe):
+    for _ in range(2):  # PSF, MIF
+        for i in range(2):
+            send(radios[1-i].stdin, read_packet(nodes[i].stdout, 2048))
+
+    def forward(i, packet):
+        send(nodes[i].stdin, packet)
+        send(radios[1-i].stdin, read_packet(nodes[i].stdout, 2048))
+        send(nodes[1-i].stdin, b"\xff\xff")
+        decoded = read_packet(nodes[1-i].stdout, 1024)
+        if decoded != packet:
+            raise RuntimeError("OWL payload mismatch")
+        return decoded
+
+    if probe:
+        for i in range(2):
+            for data in (b"\x00", bytes(range(256))*4):
+                forward(i, len(data).to_bytes(2, "little") + data)
+    else:
+        for _ in range(64):
+            direction = sys.stdin.buffer.read(1)
+            if direction == b".":
+                break
+            if direction not in (b"A", b"B"):
+                raise ValueError("invalid relay direction")
+            packet = read_packet(sys.stdin.buffer, 1024)
+            send(sys.stdout.buffer, forward(int(direction == b"B"), packet))
+        else:
+            raise ValueError("relay budget exhausted")
+    for proc in nodes + radios:
+        send(proc.stdin, b"\0\0")
+
+
 def run(backend, client, mode):
     with ExitStack() as children:
         processes = []
@@ -54,7 +106,14 @@ def run(backend, client, mode):
 
         with ExitStack() as handles:
             server, peer = private_pipe(handles)
-            if mode.startswith("pair_"):
+            if mode in ("relay", "probe"):
+                other, second = private_pipe(handles)
+                nodes = [start(launch(client, handle, "pair_" + side + "relay",
+                                      subprocess.PIPE, subprocess.PIPE))
+                         for handle, side in ((peer, "a"), (second, "b"))]
+                radios = [start(launch(backend, handle, "pair_relay", subprocess.PIPE,
+                                       subprocess.DEVNULL)) for handle in (server, other)]
+            elif mode.startswith("pair_"):
                 other, second = private_pipe(handles)
                 # Cross only the two anonymous fixture streams. Each OWL
                 # instance has a private RX backend and a separate peer table.
@@ -72,11 +131,18 @@ def run(backend, client, mode):
                 start(launch(backend, server, mode, frames))
                 start(launch(client, peer, mode))
         # Parent copies must close before either peer waits for EOF.
+        if mode in ("relay", "probe"):
+            # Bound blocking reads even when the parent abandons a session.
+            guard = threading.Timer(30, lambda: [stop(p) for p in processes])
+            guard.daemon = True
+            guard.start()
+            children.callback(guard.cancel)
+            relay(nodes, radios, mode == "probe")
         deadline = time.monotonic() + 15
         for proc in processes:
             if proc.wait(timeout=max(0, deadline - time.monotonic())) != 0:
                 raise RuntimeError(f"{mode}: {proc.args[0]} returned {proc.returncode}")
-    print(f"PASS private radio_client: {mode}", flush=True)
+    print(f"PASS private radio_client: {mode}", flush=True, file=sys.stderr)
 
 
 if __name__ == "__main__":
