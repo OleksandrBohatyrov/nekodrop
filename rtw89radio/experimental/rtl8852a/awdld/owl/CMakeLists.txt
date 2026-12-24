@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+cmake_minimum_required(VERSION 3.20)
+project(ax_owl_client LANGUAGES C)
+if(NOT MINGW)
+  message(FATAL_ERROR "Use a native Windows MinGW-w64 compiler for OWL")
+endif()
+set(CMAKE_C_STANDARD 17)
+set(CMAKE_C_EXTENSIONS ON)
+# Match winawdl/awdl/CMakeLists.txt, library only. No daemon or host APIs.
+set(units log state election sync channel schedule tx rx frame crc32 wire peers
+          version hashmap siphash24 circular_buffer)
+list(TRANSFORM units PREPEND "${SOURCE}/owl/")
+list(TRANSFORM units APPEND ".c")
+add_library(owl OBJECT ${units} "${SOURCE}/radiotap.c" "${SOURCE}/compat/ether.c")
+target_include_directories(owl PUBLIC "${SOURCE}/compat" "${SOURCE}/owl" "${SOURCE}")
+target_compile_options(owl PUBLIC -include "${SOURCE}/compat/owl_win.h" -mno-ms-bitfields)
+add_executable(owl_client ../client.c discovery.c "${SOURCE}/radio_client.c" "${SOURCE}/frame_fixup.c")
+target_compile_definitions(owl_client PRIVATE AX_OWL)
+target_link_libraries(owl_client PRIVATE owl)
+if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+  target_link_options(owl_client PRIVATE -static)
+endif()

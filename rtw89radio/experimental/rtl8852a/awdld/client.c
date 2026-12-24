@@ -17,7 +17,20 @@ static void disconnected(void) { SetEvent(gone); }
     fprintf(stderr, "client line %d: %s\n", __LINE__, #expr); return 1; \
 } } while (0)
 
+#ifdef AX_OWL
+int generate(const char *mode);
+int discover(const char *mode, struct radio_client *client);
+int wait_for_frame(struct radio_client *client) {
+    while (!radio_client_has_frame(client))
+        REQUIRE(WaitForSingleObject(radio_client_rx_event(client), 5000) == WAIT_OBJECT_0);
+    return 0;
+}
+#endif
+
 int main(int argc, char **argv) {
+#ifdef AX_OWL
+    if (argc == 3 && !strcmp(argv[1], "--generate")) return generate(argv[2]);
+#endif
     REQUIRE(argc == 4 && strcmp(argv[1], "--ax-private") == 0);
     ax_endpoint = (HANDLE)(uintptr_t)strtoull(argv[2], NULL, 10);
     REQUIRE(GetFileType(ax_endpoint) == FILE_TYPE_PIPE);
@@ -36,6 +49,9 @@ int main(int argc, char **argv) {
     REQUIRE(!radio_client_send(client, RADIO_LINK_SET_BSSID_FILTER, bssid, 6));
     REQUIRE(!radio_client_send(client, RADIO_LINK_SET_ADDRESS, address, 6));
     REQUIRE(!radio_client_send(client, RADIO_LINK_SET_CHANNEL, &channel, 1));
+#ifdef AX_OWL
+    REQUIRE(!discover(argv[3], client));
+#else
     uint8_t frame[RADIO_CLIENT_MAX_FRAME];
     if (!strcmp(argv[3], "exchange") || !strcmp(argv[3], "queue_limit")) {
         for (int i = 0; i < 2; ++i) {
@@ -54,8 +70,12 @@ int main(int argc, char **argv) {
         /* The client reports pipe delivery only. The AX side must reject TX. */
         REQUIRE(!radio_client_send(client, RADIO_LINK_TX, frame, 134));
     }
+#endif
     REQUIRE(WaitForSingleObject(gone, 5000) == WAIT_OBJECT_0);
-    REQUIRE(!radio_client_has_frame(client) && !radio_client_pop(client, frame));
+    REQUIRE(!radio_client_has_frame(client));
+#ifndef AX_OWL
+    REQUIRE(!radio_client_pop(client, frame));
+#endif
     radio_client_close(client);
     CloseHandle(gone);
     return 0;

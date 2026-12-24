@@ -88,10 +88,21 @@ jobs:
           sparse-checkout: |
             src
             daemon
+      - name: Check out pinned radiotap parser for offline OWL
+        if: hashFiles('rtw89radio/experimental/rtl8852a/awdld/owl/CMakeLists.txt') != ''
+        uses: actions/checkout@v4
+        with:
+          repository: radiotap/radiotap-library
+          ref: 94984dd829a605a2d7af55241145c159607f3b30
+          path: third_party/ax-radiotap
+          persist-credentials: false
       - name: Configure isolated AX tests
         shell: pwsh
         run: |
           $options = @("-DDEVOURER_SOURCE=$pwd/third_party/ax-reference")
+          if (Test-Path rtw89radio/experimental/rtl8852a/awdld/owl/CMakeLists.txt) {
+            $options += "-DAX_RADIOTAP_SOURCE=$pwd/third_party/ax-radiotap"
+          }
           if (Test-Path rtw89radio/experimental/rtl8852a/awdld/integration.cmake) {
             $options += "-DAX_WINAWDL_SOURCE=$pwd/third_party/ax-winawdl"
             $options += "-DAX_OWL_SOURCE=$pwd/third_party/ax-owl"
