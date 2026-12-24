@@ -24,7 +24,7 @@ bool Cycle::fail(Stage stage, Cause why) {
 bool Cycle::checkpoint(Stage stage) {
   trace_.push_back({pass_,stage});
   if (observe_) observe_(trace_.back());
-  if (bus_.identity() != lenovo || bus_.instance != instance_) {
+  if (!same_device()) {
     stop_error_ = Error::wrong_device; // Never attempt cleanup on a replacement.
     return fail(stage,compat::Reject::changed);
   }
@@ -148,10 +148,7 @@ bool Cycle::run(const Scenario& s) {
   auto rx = decode(s.rx);
   if (!rx || rx->crc_error || rx->icv_error || s.rx.size() > 11494)
     return fail(Stage::rx,rings::Status::malformed);
-  auto& bank = session.bank();
-  auto slot = bank.arrive(rings::Queue::rxq,0xc000u | (4u + static_cast<unsigned>(s.rx.size())));
-  if (auto e = std::get_if<rings::Status>(&slot)) return fail(Stage::rx,*e);
-  if (auto e = bank.consume(std::get<rings::Item>(slot).ticket); e != rings::Status::ok)
+  if (auto e = consume_rx(s.rx.size()); e != rings::Status::ok)
     return fail(Stage::rx,e);
   if (!checkpoint(Stage::rx)) return false;
 
@@ -163,6 +160,15 @@ bool Cycle::run(const Scenario& s) {
       pages.counts().released != 1 || session.counts().completed != 1)
     return fail(Stage::ready,Error::invalid_state);
   return checkpoint(Stage::ready);
+}
+
+rings::Status Cycle::consume_rx(size_t size) {
+  if (!active_ || !same_device()) return rings::Status::inactive;
+  if (!size || size > 11494) return rings::Status::malformed;
+  auto& bank = active_->session.bank();
+  auto slot = bank.arrive(rings::Queue::rxq,0xc000u | (4u + static_cast<unsigned>(size)));
+  if (auto e = std::get_if<rings::Status>(&slot)) return *e;
+  return bank.consume(std::get<rings::Item>(slot).ticket);
 }
 
 bool Cycle::start(const Scenario& s) {
@@ -203,7 +209,7 @@ void Cycle::quarantine() noexcept {
 
 Error Cycle::close_pass() {
   if (!active_) return Error::none;
-  if (bus_.instance != instance_ || bus_.identity() != lenovo) return Error::wrong_device;
+  if (!same_device()) return Error::wrong_device;
   auto& ctx = *active_;
   if (held()) {
     if (ctx.session.shutdown() != mailbox::Result::ok) {

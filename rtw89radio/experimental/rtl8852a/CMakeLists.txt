@@ -4,10 +4,12 @@ project(rtl8852a_offline LANGUAGES CXX)
 
 # Standalone by design. Never link the daemon, proxy, DMA pool or probe.
 enable_testing()
-add_executable(rtl8852a_bringup_selftest bringup.cpp bringup_tests.cpp
+add_executable(rtl8852a_bringup_selftest bringup.cpp bringup_tests.cpp offline_link.cpp
                firmware.cpp power.cpp buffers.cpp lifecycle.cpp rings.cpp
                descriptors.cpp txwd.cpp mailbox.cpp efuse.cpp tables.cpp rfk.cpp)
 target_compile_features(rtl8852a_bringup_selftest PRIVATE cxx_std_20)
+target_include_directories(rtl8852a_bringup_selftest PRIVATE ../../../radiocommon/include ../../src)
+add_test(NAME ax.awdl_link COMMAND rtl8852a_bringup_selftest --awdl)
 add_test(NAME ax.identity COMMAND rtl8852a_bringup_selftest --identity)
 add_test(NAME ax.compatibility COMMAND rtl8852a_bringup_selftest --compatibility)
 add_test(NAME ax.policy COMMAND ${CMAKE_COMMAND}

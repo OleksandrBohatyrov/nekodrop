@@ -5,6 +5,7 @@
 #include "rfk.h"
 #include <functional>
 
+namespace axlab::link { class Offline; }
 namespace axlab::bringup {
 enum class Phase { cold, starting, simulated_ready, closed, quarantined };
 enum class Pass { discovery, full };
@@ -70,6 +71,9 @@ public:
   static constexpr bool tx_allowed = false;
 
 private:
+  friend class link::Offline;
+  bool same_device() const { return bus_.instance == instance_ && bus_.identity() == lenovo; }
+  rings::Status consume_rx(size_t size);
   struct Context {
     Context(MockPcie& bus, const power::Scenario& s)
         : power(bus,s), buffers(power), session(bus,power,buffers) {}

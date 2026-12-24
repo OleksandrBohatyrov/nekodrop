@@ -7,12 +7,22 @@ on:
       - 'rtw89radio/experimental/rtl8852a/**'
       - 'rtw89radio/src/rtw89_txrx.h'
       - 'radiocommon/include/awdl_rate.h'
+      - 'rtw89radio/src/rtw89_radiotap.h'
+      - 'radiocommon/include/radio_link.h'
+      - 'radiocommon/include/awdl_policy.h'
+      - 'radiocommon/include/awdl_schedule.h'
+      - 'radiocommon/include/awdl_fcs.h'
   pull_request:
     paths:
       - '.github/workflows/rtl8852a-offline.yml'
       - 'rtw89radio/experimental/rtl8852a/**'
       - 'rtw89radio/src/rtw89_txrx.h'
       - 'radiocommon/include/awdl_rate.h'
+      - 'rtw89radio/src/rtw89_radiotap.h'
+      - 'radiocommon/include/radio_link.h'
+      - 'radiocommon/include/awdl_policy.h'
+      - 'radiocommon/include/awdl_schedule.h'
+      - 'radiocommon/include/awdl_fcs.h'
   workflow_dispatch:
 permissions:
   contents: read

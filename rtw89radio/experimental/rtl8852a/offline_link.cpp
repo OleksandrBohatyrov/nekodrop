@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#include "offline_link.h"
+#include "awdl_policy.h"
+#include "awdl_schedule.h"
+#include "rtw89_radiotap.h"
+#include <bit>
+#include <cstring>
+
+namespace axlab::link {
+namespace {
+static_assert(std::endian::native == std::endian::little);
+static_assert(RADIO_LINK_VERSION == 3 && sizeof(radio_link_header) == 8 &&
+              sizeof(radio_link_hello) == 8);
+constexpr Mac awdl_bssid{0x00,0x25,0x00,0xff,0x94,0x73}; // rtw89_rx.h
+bool matches(fw::Bytes bytes, const Mac& mac) {
+  return std::equal(mac.begin(),mac.end(),bytes.begin());
+}
+}
+
+Status Offline::check() {
+  if (cycle_.phase() != bringup::Phase::simulated_ready) return Status::inactive;
+  if (!cycle_.same_device()) {
+    cycle_.shutdown(); // close_pass refuses to touch a replacement
+    return Status::changed;
+  }
+  return Status::ok;
+}
+
+std::optional<Wire> Offline::connect(const bringup::Scenario& s, uint8_t channel) {
+  if (!awdl::fixed_schedule_channel(channel)) return {};
+  const radio_link_hello hello{RADIO_LINK_VERSION,channel,20,{0,0}};
+  const radio_link_header header{RADIO_LINK_HELLO,0,sizeof(hello)};
+  Wire message(sizeof(header)+sizeof(hello));
+  std::memcpy(message.data(),&header,sizeof(header));
+  std::memcpy(message.data()+sizeof(header),&hello,sizeof(hello));
+  if (!cycle_.start(s)) return {};
+  channel_ = channel;
+  return message;
+}
+
+Status Offline::command(fw::Bytes message) {
+  if (auto state = check(); state != Status::ok) return state;
+  radio_link_header header{};
+  if (message.size() < sizeof(header)) return Status::malformed;
+  std::memcpy(&header,message.data(),sizeof(header));
+  const auto body = message.subspan(sizeof(header));
+  if (header.reserved || header.length > RADIO_LINK_MAX_PAYLOAD ||
+      header.length != body.size()) return Status::malformed;
+
+  switch (header.type) {
+  case RADIO_LINK_SET_CHANNEL:
+    if (body.size() != 1) return Status::malformed;
+    if (!body[0]) return Status::ok; // idle schedule entry
+    if (!awdl::fixed_schedule_channel(body[0])) return Status::unsupported;
+    channel_ = body[0];
+    return Status::ok;
+  case RADIO_LINK_SET_ADDRESS:
+  case RADIO_LINK_SET_BSSID_FILTER: {
+    Mac mac{};
+    if (body.size() != mac.size()) return Status::malformed;
+    std::copy(body.begin(),body.end(),mac.begin());
+    if (header.type == RADIO_LINK_SET_ADDRESS) {
+      if ((mac[0] & 1) || mac == Mac{}) return Status::malformed;
+      address_ = mac;
+    } else {
+      filter_ = mac;
+    }
+    return Status::ok;
+  }
+  case RADIO_LINK_TX:
+    return Status::tx_disabled;
+  default:
+    return Status::unsupported;
+  }
+}
+
+Result Offline::receive(fw::Bytes bytes, uint8_t channel, int8_t dbm) {
+  if (auto state = check(); state != Status::ok) return state;
+  if (channel != channel_) return Status::wrong_channel;
+  if (dbm < -110 || dbm > 0) return Status::malformed;
+  // Exactly one FCS-free synthetic MPDU, no trailing padding or aggregation.
+  const auto rx = decode(bytes);
+  if (!rx || rx->crc_error || rx->icv_error || rx->offset + rx->length != bytes.size() ||
+      bytes.size() > 11494) return Status::bad_frame;
+  if (cycle_.consume_rx(bytes.size()) != rings::Status::ok) {
+    cycle_.shutdown();
+    return Status::ring_failure;
+  }
+  const auto frame = bytes.subspan(rx->offset,rx->length);
+  if (!awdl::is_awdl_action(frame.data(),frame.size()) || frame.size() < 40 ||
+      (frame[1] & 0xc7) || (frame[22] & 0x0f)) return Status::bad_frame;
+  if (!matches(frame.subspan(16),awdl_bssid) ||
+      (filter_ != Mac{} && !matches(frame.subspan(16),filter_)) ||
+      (!(frame[4] & 1) && (address_ == Mac{} || !matches(frame.subspan(4),address_))))
+    return Status::filtered;
+  const auto fit = awdl::awdl_tlv_fit(frame.data(),frame.size());
+  if (!fit.has_version || fit.left) return Status::bad_frame;
+  Reception out;
+  awdl_sched::PeerSyncInfo sync{};
+  bool invalid_sequence = false;
+  if (awdl_sched::peerSyncFromAction(frame.data(),frame.size(),&sync,&invalid_sequence)) {
+    auto& schedule = out.schedule.emplace();
+    std::copy_n(sync.channels,schedule.size(),schedule.begin());
+  } else if (invalid_sequence) return Status::bad_frame;
+  // Only reuse the daemon's wire encoder. No BE descriptor or rate conversion.
+  rtw89::radiotap::append_rx_wire(frame,dbm,channel_,out.wire);
+  if (out.wire.empty()) return Status::bad_frame;
+  return out;
+}
+} // namespace axlab::link

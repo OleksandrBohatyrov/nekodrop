@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "bringup.h"
 #include "fixtures.h"
+#include "offline_link.h"
 #include <iostream>
 #include <fstream>
 #include <string_view>
@@ -404,6 +405,157 @@ void compatibility_tests() {
   { Rig r; r.map[238] = 99; r.rejected(Stage::board,Reject::board); }
 }
 
+namespace link = axlab::link;
+using Wire = link::Wire;
+
+// Short AX RX descriptor followed by a synthetic AWDL action, no FCS.
+// Fixed header, version, sync and a 16-slot OPCLASS sequence.
+Wire action_rx() {
+  Wire frame(40,0);
+  frame[0] = 0xd0;
+  std::fill_n(frame.begin()+4,6,0xff);
+  frame[10] = 2;
+  frame[15] = 7;
+  constexpr uint8_t bssid[]{0,0x25,0,0xff,0x94,0x73};
+  std::copy_n(bssid,6,frame.begin()+16);
+  frame[24] = 127;
+  frame[26] = 0x17;
+  frame[27] = 0xf2;
+  frame[28] = 8;
+  frame[29] = 0x10;
+  frame.insert(frame.end(),{21,2,0,0x32,1, 4,31,0});
+  frame.resize(79);
+  frame[48+5] = 16;
+  frame[48+27] = 4;
+  frame.insert(frame.end(),{18,38,0,15,3,0,3,0xff,0xff});
+  for (unsigned i=0; i<16; ++i) {
+    if (i%2) frame.insert(frame.end(),{149,124});
+    else frame.insert(frame.end(),{6,81});
+  }
+  CHECK(frame.size() == 120);
+  Wire packet(16,0);
+  packet[0] = 120;
+  packet.insert(packet.end(),frame.begin(),frame.end());
+  return packet;
+}
+
+void link_tests() {
+  using link::Status;
+  Rig r;
+  link::Offline radio(r.bus);
+  const Wire hello{1,0,0,0,8,0,0,0,3,0,0,0,6,20,0,0};
+  const Wire address{6,0,0,0,6,0,0,0,2,0,0,0,0,1};
+  const Wire channel{4,0,0,0,1,0,0,0,149};
+  const Wire tx{3,0,0,0,1,0,0,0,0};
+  const auto packet = action_rx();
+  auto reject = [&](axlab::fw::Bytes bytes, Status why) {
+    auto result = radio.receive(bytes,radio.channel(),-42);
+    CHECK(std::holds_alternative<Status>(result) && std::get<Status>(result) == why);
+  };
+  CHECK(radio.command(tx) == Status::inactive);
+  reject(packet,Status::inactive);
+  CHECK(!radio.connect(r.s,0) && !radio.connect(r.s,52) && r.bus.log.empty());
+  CHECK(radio.connect(r.s,6) == hello && !radio.connect(r.s,6));
+  CHECK(!radio.tx_allowed && radio.cycle().held());
+  blocked(r.bus,r.s,Ownership::occupied);
+  const auto before = r.bus.log.size();
+  for (size_t i=0; i<address.size(); ++i)
+    CHECK(radio.command(axlab::fw::Bytes(address).first(i)) == Status::malformed);
+  for (const Wire& msg : {Wire{4,0,1,0,1,0,0,0,6},Wire{4,0,0,0,0,0,0,0},
+                          Wire{4,0,0,0,1,0,0,0,6,7},Wire{4,0,0,0,255,255,255,255},
+                          Wire{6,0,0,0,6,0,0,0,1,0,0,0,0,1},Wire{5,0,0,0,0,0,0,0}})
+    CHECK(radio.command(msg) == Status::malformed);
+  Wire oversized(8+16385,0);
+  oversized[0] = 3;
+  oversized[4] = 1;
+  oversized[5] = 64;
+  CHECK(radio.command(oversized) == Status::malformed);
+  CHECK(radio.command(hello) == Status::unsupported);
+  CHECK(radio.command(tx) == Status::tx_disabled && !radio.cycle().pending_page());
+  CHECK(radio.command(Wire{4,0,0,0,1,0,0,0,52}) == Status::unsupported);
+  CHECK(radio.channel() == 6 && radio.command(channel) == Status::ok);
+  CHECK(radio.command(Wire{4,0,0,0,1,0,0,0,0}) == Status::ok && radio.channel() == 149);
+  CHECK(std::get<Status>(radio.receive(packet,6,-42)) == Status::wrong_channel);
+  CHECK(std::get<Status>(radio.receive(packet,149,1)) == Status::malformed);
+
+  // Independent radio_link RX + 14-byte radiotap, 5745 MHz, -42 dBm.
+  Wire expected{2,0,0,0,134,0,0,0, 0,0,14,0,40,0,0,0,0x71,0x16,0,1,214,0};
+  expected.insert(expected.end(),packet.begin()+16,packet.end());
+  for (unsigned i=0; i<12; ++i) { // wrap the live depth-4 RXQ repeatedly
+    auto received = std::get<link::Reception>(radio.receive(packet,149,-42));
+    CHECK(received.wire == expected && received.schedule);
+    for (size_t n=0; n<16; ++n) CHECK((*received.schedule)[n] == (n%2 ? 149 : 6));
+  }
+  Wire requested = expected;
+  requested[0] = 3;
+  CHECK(radio.command(requested) == Status::tx_disabled && !radio.cycle().pending_page());
+  auto version_only = packet;
+  version_only.resize(16+45);
+  version_only[0] = 45;
+  auto basic = std::get<link::Reception>(radio.receive(version_only,149,-42));
+  CHECK(!basic.schedule && basic.wire.size() == 8+14+45);
+  auto truncated = packet;
+  truncated.pop_back();
+  --truncated[0];
+  reject(truncated,Status::bad_frame);
+  auto unicast = packet;
+  std::copy(address.begin()+8,address.end(),unicast.begin()+20);
+  reject(unicast,Status::filtered);
+  CHECK(radio.command(address) == Status::ok);
+  CHECK(std::holds_alternative<link::Reception>(radio.receive(unicast,149,-42)));
+  Wire filter{5,0,0,0,6,0,0,0,2,0,0,0,0,1};
+  CHECK(radio.command(filter) == Status::ok);
+  reject(packet,Status::filtered);
+  std::fill(filter.begin()+8,filter.end(),0);
+  CHECK(radio.command(filter) == Status::ok);
+  for (size_t i=0; i<packet.size(); ++i)
+    reject(axlab::fw::Bytes(packet).first(i),Status::bad_frame);
+  for (auto off : {13,16,16+22,16+26,16+40,16+80,16+84}) {
+    auto bad = packet;
+    bad[off] ^= 2;
+    reject(bad,Status::bad_frame);
+  }
+  auto wrong = packet;
+  wrong[16+16]++;
+  reject(wrong,Status::filtered);
+  auto long_rx = packet;
+  long_rx.insert(long_rx.begin()+16,16,0);
+  long_rx[3] = 0x80;
+  CHECK(std::get<link::Reception>(radio.receive(long_rx,149,-42)).wire == expected);
+  CHECK(r.bus.log.size() == before);
+  CHECK(radio.disconnect() == Error::none && radio.disconnect() == Error::none);
+  reject(packet,Status::inactive);
+  CHECK(!radio.connect(r.s,6) && radio.command(channel) == Status::inactive);
+
+  link::Offline next(r.bus);
+  CHECK(next.connect(r.s,6) == hello);
+  CHECK(std::get<Status>(next.receive(unicast,6,-42)) == Status::filtered);
+  const auto events = r.bus.log.size();
+  ++r.bus.instance;
+  CHECK(std::get<Status>(next.receive(packet,6,-42)) == Status::changed);
+  CHECK(next.disconnect() == Error::wrong_device && r.bus.log.size() == events);
+  blocked(r.bus,r.s,Ownership::quarantined);
+
+  Rig replaced;
+  link::Offline stale(replaced.bus);
+  CHECK(stale.connect(replaced.s,6) == hello);
+  replaced.bus.id.device = 0xb852;
+  CHECK(stale.command(channel) == Status::changed && stale.channel() == 6);
+  CHECK(stale.cycle().phase() == Phase::quarantined);
+
+  Rig corrupt;
+  corrupt.image.back() ^= 1;
+  link::Offline denied(corrupt.bus);
+  CHECK(!denied.connect(corrupt.s,6) && corrupt.bus.log.empty());
+  CHECK(denied.command(tx) == Status::inactive);
+  Rig stuck;
+  link::Offline lost(stuck.bus);
+  CHECK(lost.connect(stuck.s,6) == hello);
+  stuck.bus.words[Reg::busy2] = 1;
+  CHECK(lost.disconnect() == Error::timeout && lost.command(tx) == Status::inactive);
+  blocked(stuck.bus,stuck.s,Ownership::quarantined);
+}
+
 void dependencies() {
   { Rig r; r.bus.id.revision++; r.rejected(Stage::identity,Error::wrong_device); }
   { Rig r; r.s.calibration.cv.reset(); r.rejected(Stage::identity,Error::unknown_cv); }
@@ -474,6 +626,7 @@ int main(int argc, char** argv) {
       ownership();
       preflight();
     }
+    else if (argc == 2 && std::string_view(argv[1]) == "--awdl") link_tests();
     else if (argc == 2 && std::string_view(argv[1]) == "--identity") identity_tests();
     else if (argc == 2 && std::string_view(argv[1]) == "--compatibility") compatibility_tests();
     else if (argc == 2 && std::string_view(argv[1]) == "--export-synthetic") {

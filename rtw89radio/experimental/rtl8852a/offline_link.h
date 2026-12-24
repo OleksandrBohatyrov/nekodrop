@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#pragma once
+#include "bringup.h"
+
+namespace axlab::link {
+using Wire = std::vector<uint8_t>;
+using Mac = std::array<uint8_t,6>;
+enum class Status { ok, inactive, changed, malformed, unsupported, tx_disabled,
+                    filtered, wrong_channel, bad_frame, ring_failure };
+struct Reception {
+  Wire wire;
+  std::optional<std::array<uint8_t,16>> schedule;
+};
+using Result = std::variant<Status,Reception>;
+
+// One in-memory radio_link v3 conversation per Cycle. No IPC or RF backend.
+class Offline {
+public:
+  explicit Offline(MockPcie& bus) : cycle_(bus) {}
+  std::optional<Wire> connect(const bringup::Scenario&, uint8_t channel);
+  Status command(fw::Bytes message);
+  Result receive(fw::Bytes descriptor, uint8_t channel, int8_t dbm);
+  Error disconnect() { return cycle_.shutdown(); }
+  const bringup::Cycle& cycle() const { return cycle_; }
+  uint8_t channel() const { return channel_; }
+  static constexpr bool tx_allowed = false;
+private:
+  Status check();
+  bringup::Cycle cycle_;
+  uint8_t channel_ = 0;
+  Mac address_{}, filter_{};
+};
+} // namespace axlab::link
