@@ -19,6 +19,7 @@ static void disconnected(void) { SetEvent(gone); }
 
 #ifdef AX_OWL
 int generate(const char *mode);
+int exchange_files(const char *mode, struct radio_client *client, unsigned id);
 int discover(const char *mode, struct radio_client *client);
 int wait_for_frame(struct radio_client *client) {
     while (!radio_client_has_frame(client))
@@ -44,13 +45,24 @@ int main(int argc, char **argv) {
     }
     REQUIRE(client && radio_client_channel(client) == 6 && radio_client_width_mhz(client) == 20);
     const uint8_t bssid[] = {0,0x25,0,0xff,0x94,0x73};
-    const uint8_t address[] = {2,0,0,0,0,1};
+    uint8_t address[] = {2,0,0,0,0,1};
+#ifdef AX_OWL
+    int pair = !strncmp(argv[3],"pair_",5);
+    if (pair) {
+        REQUIRE(argv[3][5] == 'a' || argv[3][5] == 'b');
+        if (argv[3][5] == 'b') address[5] = 7;
+    }
+#endif
     const uint8_t channel = 149;
     REQUIRE(!radio_client_send(client, RADIO_LINK_SET_BSSID_FILTER, bssid, 6));
     REQUIRE(!radio_client_send(client, RADIO_LINK_SET_ADDRESS, address, 6));
     REQUIRE(!radio_client_send(client, RADIO_LINK_SET_CHANNEL, &channel, 1));
 #ifdef AX_OWL
-    REQUIRE(!discover(argv[3], client));
+    if (pair) {
+        REQUIRE(!exchange_files(argv[3]+6,client,address[5]));
+    } else {
+        REQUIRE(!discover(argv[3], client));
+    }
 #else
     uint8_t frame[RADIO_CLIENT_MAX_FRAME];
     if (!strcmp(argv[3], "exchange") || !strcmp(argv[3], "queue_limit")) {

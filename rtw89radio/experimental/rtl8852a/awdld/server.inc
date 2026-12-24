@@ -27,7 +27,8 @@ Wire read_command(HANDLE endpoint) {
 void client_session(HANDLE endpoint, std::string_view mode) {
   CHECK(GetFileType(endpoint) == FILE_TYPE_PIPE);
   const bool owl = mode.starts_with("owl_");
-  CHECK(owl || mode == "exchange" || mode == "queue_limit" || mode == "version" || mode == "truncated" ||
+  const bool pair = mode.starts_with("pair_");
+  CHECK(pair || owl || mode == "exchange" || mode == "queue_limit" || mode == "version" || mode == "truncated" ||
         mode == "oversized" || mode == "replacement");
   Rig r;
   link::Offline radio(r.bus);
@@ -42,25 +43,49 @@ void client_session(HANDLE endpoint, std::string_view mode) {
       CHECK(cmd[0] == type && radio.command(cmd) == link::Status::ok);
     }
     CHECK(radio.channel() == 149);
-    if (owl) {
+    if (pair || owl) {
       auto input = GetStdHandle(STD_INPUT_HANDLE);
       CHECK(GetFileType(input) == FILE_TYPE_PIPE);
-      for (unsigned i=0; i<4; ++i) {
+      unsigned count = 0;
+      while (pair || count < 4) {
         uint16_t length = 0;
         transfer(input,reinterpret_cast<uint8_t*>(&length),sizeof(length),false);
+        if (pair && !length) {
+          CHECK(count >= 3);
+          auto idle = read_command(endpoint);
+          CHECK(idle.size() == 9 && idle[0] == RADIO_LINK_SET_CHANNEL && !idle[8]);
+          CHECK(radio.command(idle) == link::Status::ok);
+          break;
+        }
+        ++count;
+        CHECK(count <= 32);
         CHECK(length >= 40 && length <= 2048);
         Wire packet(16+length,0);
         packet[0] = static_cast<uint8_t>(length);
         packet[1] = static_cast<uint8_t>(length >> 8);
         transfer(input,packet.data()+16,length,false);
-        auto result = radio.receive(packet,149,mode == "owl_weak" ? -90 : -42);
+        const bool data = pair && count > 2;
+        if (data && count == 3) {
+          CHECK(length >= 80);
+          CHECK(std::get<link::Status>(radio.receive(packet,149,-42)) == link::Status::bad_frame);
+          for (size_t pos : {4u,16u,24u,38u,44u}) {
+            packet[16+pos] ^= 2;
+            auto rejected = radio.receive_virtual_data(packet,149,-42);
+            CHECK(std::get<link::Status>(rejected) ==
+                  (pos < 24 ? link::Status::filtered : link::Status::bad_frame));
+            packet[16+pos] ^= 2;
+          }
+        }
+        auto result = data ? radio.receive_virtual_data(packet,149,-42)
+                           : radio.receive(packet,149,mode == "owl_weak" ? -90 : -42);
         CHECK(std::holds_alternative<link::Reception>(result));
         auto& rx = std::get<link::Reception>(result);
-        CHECK(rx.schedule && rx.schedule->front() == 149);
+        CHECK(data ? !rx.schedule : rx.schedule && rx.schedule->front() == 149);
         transfer(endpoint,rx.wire.data(),rx.wire.size(),true);
+        if (pair) continue;
         auto slot = read_command(endpoint);
         CHECK(slot.size() == 9 && slot[0] == RADIO_LINK_SET_CHANNEL);
-        CHECK(slot[8] == (i == 3 ? 0 : 149) && radio.command(slot) == link::Status::ok);
+        CHECK(slot[8] == (count == 4 ? 0 : 149) && radio.command(slot) == link::Status::ok);
       }
       CHECK(!radio.cycle().pending_page() && !radio.tx_allowed);
       CHECK(CloseHandle(endpoint));

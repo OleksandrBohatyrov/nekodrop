@@ -23,6 +23,7 @@ static const struct ether_addr local = {{2,0,0,0,0,1}};
 static const struct ether_addr remote[] = {{{2,0,0,0,0,7}}, {{2,0,0,0,0,8}}};
 static const char *names[] = {"virtual-one", "virtual-two"};
 static uint64_t now;
+void advance_clock(uint64_t at) { now = at; }
 uint64_t clock_time_us(void) { return now; }
 
 static uint64_t instant(const char *mode, int i) {
@@ -77,7 +78,7 @@ static void tick(struct awdl_state *s, uint64_t at) {
     awdl_election_run(&s->election,&s->peers);
 }
 
-static int receive_action(struct radio_client *client, struct awdl_state *s, int expected) {
+int receive_action(struct radio_client *client, struct awdl_state *s, int expected) {
     uint8_t bytes[RADIO_CLIENT_MAX_FRAME];
     CHECK(!wait_for_frame(client));
     int length = radio_client_pop(client,bytes);

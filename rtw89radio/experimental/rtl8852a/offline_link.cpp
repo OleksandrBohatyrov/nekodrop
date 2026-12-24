@@ -75,6 +75,14 @@ Status Offline::command(fw::Bytes message) {
 }
 
 Result Offline::receive(fw::Bytes bytes, uint8_t channel, int8_t dbm) {
+  return receive_frame(bytes,channel,dbm,false);
+}
+
+Result Offline::receive_virtual_data(fw::Bytes bytes, uint8_t channel, int8_t dbm) {
+  return receive_frame(bytes,channel,dbm,true);
+}
+
+Result Offline::receive_frame(fw::Bytes bytes, uint8_t channel, int8_t dbm, bool data) {
   if (auto state = check(); state != Status::ok) return state;
   if (channel != channel_) return Status::wrong_channel;
   if (dbm < -110 || dbm > 0) return Status::malformed;
@@ -87,15 +95,28 @@ Result Offline::receive(fw::Bytes bytes, uint8_t channel, int8_t dbm) {
     return Status::ring_failure;
   }
   const auto frame = bytes.subspan(rx->offset,rx->length);
-  if (!awdl::is_awdl_action(frame.data(),frame.size()) || frame.size() < 40 ||
+  if ((!data && !awdl::is_awdl_action(frame.data(),frame.size())) || frame.size() < 40 ||
       (frame[1] & 0xc7) || (frame[22] & 0x0f)) return Status::bad_frame;
   if (!matches(frame.subspan(16),awdl_bssid) ||
       (filter_ != Mac{} && !matches(frame.subspan(16),filter_)) ||
       (!(frame[4] & 1) && (address_ == Mac{} || !matches(frame.subspan(4),address_))))
     return Status::filtered;
+  Reception out;
+  if (data) {
+    // Only the OWL fixture's unicast, unaggregated Data + LLC + AWDL + IPv6.
+    constexpr uint8_t prefix[]{0xaa,0xaa,3,0,0x17,0xf2,8,0,3,4};
+    if (frame.size() < 80 || frame[0] != 8 || frame[1] || (frame[4] & 1) ||
+        (frame[10] & 1) || matches(frame.subspan(10),Mac{}) || matches(frame.subspan(10),address_) ||
+        !std::equal(std::begin(prefix),std::end(prefix),frame.begin()+24) ||
+        frame[36] || frame[37] || frame[38] != 0x86 || frame[39] != 0xdd ||
+        (frame[40] >> 4) != 6 || frame[46] != 253 ||
+        frame.size()-80 != (size_t{frame[44]} << 8) + frame[45]) return Status::bad_frame;
+    rtw89::radiotap::append_rx_wire(frame,dbm,channel_,out.wire);
+    if (out.wire.empty()) return Status::bad_frame;
+    return out;
+  }
   const auto fit = awdl::awdl_tlv_fit(frame.data(),frame.size());
   if (!fit.has_version || fit.left) return Status::bad_frame;
-  Reception out;
   awdl_sched::PeerSyncInfo sync{};
   bool invalid_sequence = false;
   if (awdl_sched::peerSyncFromAction(frame.data(),frame.size(),&sync,&invalid_sequence)) {
