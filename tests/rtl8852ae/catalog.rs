@@ -15,7 +15,15 @@ mod ax_readiness {
             for found in [classify_instance_id(id), match_active(id)] {
                 assert_eq!(found.as_ref().map(|p| p.device_id.as_str()), expected, "{name}");
             }
-            if expected.is_none() {
+            if let Some(device) = expected {
+                let key = match device {
+                    "B852" => "rtl8852be",
+                    "C852" => "rtl8852ce",
+                    "8922" => "rtl8922ae",
+                    _ => panic!("{case}"),
+                };
+                assert_eq!(manual_profile(id, key).unwrap().device_id, device);
+            } else {
                 for key in ["rtl8852ae", "rtl8922ae"] {
                     assert!(manual_profile(id, key).is_none(), "{name} {key}");
                 }
@@ -44,7 +52,11 @@ mod ax_readiness {
                 RadioBus::Pci, "10EC", "8852", Some("485217AA"), Some("00")
             ), label == "generic");
             let profiles = profiles_from_radio_plugin(&manifest);
-            if classify_instance_id_with_plugins(id, &profiles).is_some() {
+            // card.rs also calls match_profile directly after a manual lookup.
+            let matched = match_profile(&profiles, id).is_some();
+            assert_eq!(matched, classify_instance_id_with_plugins(id, &profiles).is_some());
+            assert!(match_profile(&profiles, r"PCI\VEN_10EC&DEV_B852").is_none());
+            if matched {
                 println!("::warning::K5 Rust accepted {label} plugin profile. Hardware blocked.");
             }
         }

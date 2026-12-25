@@ -58,6 +58,13 @@ Check blocked $journal @($peer) @($package)
 Check blocked $journal @($proxy,$proxy) @($package)
 Check blocked $journal @($proxy) @()
 Check blocked $journal @($proxy) @($package,$package)
+$wrongLog = $journal.Clone()
+$wrongLog.Id = $peer.Id
+Check blocked $wrongLog @($proxy,$peer) @($package)
+$interrupted = $journal.Clone()
+$interrupted.Phase = 'interrupted'
+Check blocked $interrupted @($proxy) @($package)
+Check blocked $journal @($snapshot) @($package)
 foreach ($key in $proxy.Keys) {
     $bad = $proxy.Clone()
     $bad[$key] = 'different'
