@@ -17,6 +17,7 @@ mod process_runner;
 mod radio_backends;
 mod radio_launch_dump;
 mod radio_plugin_host;
+mod recovery_journal;
 mod service_log;
 mod station_dns;
 mod storage;
