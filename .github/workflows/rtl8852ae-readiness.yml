@@ -1,0 +1,53 @@
+name: rtl8852ae-readiness
+on:
+  push:
+    branches: [feature/rtl8852ae-support]
+    paths:
+      - '.github/workflows/rtl8852ae-readiness.yml'
+      - 'tests/rtl8852ae/**'
+      - 'installer/install.ps1'
+      - 'installer/restore.ps1'
+      - 'app/service/**'
+      - 'app/NekoDrop.Contracts/**'
+      - 'rust/crates/nekodrop-service/**'
+      - 'rust/crates/nekodrop-contracts/**'
+      - 'rust/Cargo.*'
+      - 'driver/regproxy/*.inf'
+      - 'rtw89radio/radio.json'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fixtures:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Identify source
+        run: |
+          git rev-parse HEAD
+          'Offline regression only. Hardware approval remains blocked.' >> $env:GITHUB_STEP_SUMMARY
+      - name: PowerShell fixtures
+        run: |
+          ./tests/rtl8852ae/selection.ps1
+          ./tests/rtl8852ae/recovery.ps1
+      - name: Rust catalog in isolated test copy
+        if: success() || failure()
+        run: |
+          $copy = Join-Path $env:RUNNER_TEMP "catalog-$env:GITHUB_RUN_ID"
+          Copy-Item rust $copy -Recurse
+          $src = "$copy/crates/nekodrop-service/src"
+          Copy-Item tests/rtl8852ae/devices.tsv $src
+          Get-Content tests/rtl8852ae/catalog.rs -Raw | Add-Content "$src/card_catalog.rs"
+          Set-Location $copy
+          cargo test --locked -p nekodrop-service --lib card_catalog:: -- --test-threads=1 --nocapture | Tee-Object -Variable report
+          if ($LASTEXITCODE -or @($report -match 'test card_catalog::ax_readiness::').Count -ne 2) {
+            throw 'Rust catalog checks incomplete'
+          }
+      - name: C# catalog without service startup
+        if: success() || failure()
+        run: dotnet run --project tests/rtl8852ae/Catalog.csproj --configuration Release -- tests/rtl8852ae/devices.tsv
