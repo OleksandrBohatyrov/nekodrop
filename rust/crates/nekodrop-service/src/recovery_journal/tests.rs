@@ -18,7 +18,7 @@ pub(super) fn vendor() -> Package {
         provider: "Realtek".into(),
         service: "rtwlane6".into(),
         version: "6001.0.10.340".into(),
-        sha256: Sha256::digest(b"synthetic OEM package").into(),
+        sha256: Sha256::digest(oem::image()).into(),
     }
 }
 
@@ -40,7 +40,7 @@ pub(super) fn inventory(package: Package) -> Inventory {
     Inventory {
         boot: Uuid::from_u128(7),
         devices: vec![(session().instance, candidate(package))],
-        packages: vec![(candidate(vendor()), b"synthetic OEM package".to_vec())],
+        packages: vec![(candidate(vendor()), oem::image())],
         idle_proven: true,
         bind_pending: false,
         wlan_ok: true,
@@ -87,7 +87,7 @@ impl RecoveryBackend for Fake {
     }
 
     fn restore_once(&mut self, snapshot: &Snapshot, image: &[u8]) -> Receipt {
-        assert_eq!(image, b"synthetic OEM package");
+        assert_eq!(image, oem::image().as_slice());
         assert_eq!(snapshot.session, session());
         assert_eq!(snapshot.native, vendor());
         assert_eq!(snapshot.proxy, proxy());

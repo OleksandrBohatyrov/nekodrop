@@ -77,7 +77,7 @@ impl RecoveryBackend for Backend {
     fn restore_once(&mut self, snapshot: &Snapshot, bytes: &[u8]) -> Receipt {
         assert_eq!(snapshot.session, self.0.lock().unwrap().expected.clone().unwrap_or_else(session));
         assert_eq!(snapshot.native, vendor());
-        assert_eq!(bytes, b"synthetic OEM package");
+        assert_eq!(bytes, crate::recovery_journal::oem::image().as_slice());
         let mut sim = self.0.lock().unwrap();
         sim.calls += 1;
         assert_eq!(sim.calls, 1, "duplicate dispatch");

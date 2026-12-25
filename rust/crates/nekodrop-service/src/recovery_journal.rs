@@ -120,6 +120,9 @@ impl Inventory {
         let (Some((candidate, bytes)), None) = (matches.next(), matches.next()) else {
             return Err(Error::Blocked);
         };
+        // The OEM fixture format must never authorize a Windows driver.
+        #[cfg(test)]
+        oem::validate(bytes, expected).map_err(|_| Error::Blocked)?;
         let digest: [u8; 32] = Sha256::digest(bytes).into();
         if !candidate.trusted || candidate.hardware != HARDWARE || &candidate.package != expected
             || bytes.is_empty() || digest != expected.sha256
@@ -299,6 +302,7 @@ fn reconcile(
         }
     }
     if current == &record.snapshot.native {
+        inventory.exact_package(&record.snapshot.native)?;
         if !inventory.wlan_ok || !inventory.bluetooth_ok {
             return Ok(Outcome::Quarantined);
         }
@@ -333,3 +337,6 @@ mod tests;
 
 #[cfg(test)]
 pub(crate) mod coordinator;
+
+#[cfg(test)]
+mod oem;
