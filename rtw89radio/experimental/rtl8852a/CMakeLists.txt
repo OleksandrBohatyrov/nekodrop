@@ -22,6 +22,17 @@ else()
   target_compile_options(rtl8852a_channel_selftest PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 add_test(NAME ax.channel COMMAND rtl8852a_channel_selftest)
+# Only the portable decoder is shared with the separate CI kernel build.
+enable_language(C)
+add_executable(rtl8852a_frame_selftest kmdf/frame.c kmdf/frame_tests.cpp
+               channel.cpp transport.cpp rings.cpp buffers.cpp power.cpp lifecycle.cpp)
+target_compile_features(rtl8852a_frame_selftest PRIVATE cxx_std_20)
+if(MSVC)
+  target_compile_options(rtl8852a_frame_selftest PRIVATE /W4 /utf-8 $<$<COMPILE_LANGUAGE:CXX>:/permissive->)
+else()
+  target_compile_options(rtl8852a_frame_selftest PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+add_test(NAME ax.kmdf_frame COMMAND rtl8852a_frame_selftest)
 add_executable(rtl8852a_bringup_selftest bringup.cpp bringup_tests.cpp offline_link.cpp
                firmware.cpp power.cpp buffers.cpp lifecycle.cpp rings.cpp
                descriptors.cpp txwd.cpp mailbox.cpp efuse.cpp tables.cpp rfk.cpp)

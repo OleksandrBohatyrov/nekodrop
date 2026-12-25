@@ -36,6 +36,21 @@ permissions:
   contents: read
 
 jobs:
+  kmdf-build-only:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile, link and inspect KMDF without deployment
+        shell: pwsh
+        run: |
+          $actual = git rev-parse HEAD
+          if ($LASTEXITCODE -or $actual -ne $env:GITHUB_SHA) { throw 'Unexpected revision' }
+          Write-Output "Testing source $actual"
+          ./rtw89radio/experimental/rtl8852a/kmdf/build.ps1
+
   rtl8852a-offline:
     runs-on: windows-2025
     timeout-minutes: 20
