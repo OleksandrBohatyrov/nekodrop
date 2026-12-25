@@ -4,6 +4,15 @@ project(rtl8852a_offline LANGUAGES CXX)
 
 # Standalone by design. Never link the daemon, proxy, DMA pool or probe.
 enable_testing()
+add_executable(rtl8852a_transport_selftest transport.cpp transport_tests.cpp
+               rings.cpp buffers.cpp power.cpp lifecycle.cpp)
+target_compile_features(rtl8852a_transport_selftest PRIVATE cxx_std_20)
+if(MSVC)
+  target_compile_options(rtl8852a_transport_selftest PRIVATE /W4 /permissive- /utf-8)
+else()
+  target_compile_options(rtl8852a_transport_selftest PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+add_test(NAME ax.transport COMMAND rtl8852a_transport_selftest)
 add_executable(rtl8852a_bringup_selftest bringup.cpp bringup_tests.cpp offline_link.cpp
                firmware.cpp power.cpp buffers.cpp lifecycle.cpp rings.cpp
                descriptors.cpp txwd.cpp mailbox.cpp efuse.cpp tables.cpp rfk.cpp)
