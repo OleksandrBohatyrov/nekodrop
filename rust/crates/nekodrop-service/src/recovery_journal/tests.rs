@@ -4,7 +4,7 @@ use std::fs;
 use std::process::Command;
 use tempfile::{tempdir, TempDir};
 
-fn session() -> Session {
+pub(super) fn session() -> Session {
     Session {
         id: Uuid::from_u128(42),
         instance: format!(r"{HARDWARE}\SIM1"),
@@ -12,7 +12,7 @@ fn session() -> Session {
     }
 }
 
-fn vendor() -> Package {
+pub(super) fn vendor() -> Package {
     Package {
         published_inf: "oem42.inf".into(),
         provider: "Realtek".into(),
@@ -22,7 +22,7 @@ fn vendor() -> Package {
     }
 }
 
-fn proxy() -> Package {
+pub(super) fn proxy() -> Package {
     Package {
         published_inf: "oem99.inf".into(),
         provider: "winairdrop project".into(),
@@ -36,7 +36,7 @@ fn candidate(package: Package) -> Candidate {
     Candidate { package, trusted: true, hardware: HARDWARE.into() }
 }
 
-fn inventory(package: Package) -> Inventory {
+pub(super) fn inventory(package: Package) -> Inventory {
     Inventory {
         boot: Uuid::from_u128(7),
         devices: vec![(session().instance, candidate(package))],

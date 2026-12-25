@@ -593,6 +593,10 @@ impl Supervisor {
         }));
     }
     pub fn tick(&self, now: Instant) {
+        #[cfg(test)]
+        if self.offline_recovery.is_some() && self.lock().rt.shutdown {
+            return;
+        }
         {
             let mut s = self.lock();
             if let Some((_, until, _, _)) = s.trial {

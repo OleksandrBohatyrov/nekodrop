@@ -62,6 +62,10 @@ mod wifi;
 #[path = "supervisor_windows.rs"]
 mod windows;
 pub use mock::selftest;
+#[cfg(test)]
+pub(crate) use mock::offline_supervisor;
+#[cfg(test)]
+use crate::recovery_journal::coordinator::{Decision, Startup};
 pub use windows::WindowsHardwareBackend;
 
 type Result<T> = std::result::Result<T, String>;
@@ -599,6 +603,8 @@ impl SupervisorInner {
 type StateChangeCallback = Arc<dyn Fn(&Value) + Send + Sync>;
 
 pub struct Supervisor {
+    #[cfg(test)]
+    offline_recovery: Option<Startup>,
     hw: Arc<dyn HardwareBackend>,
     worker: Mutex<()>,
     reconnect: Mutex<Option<std::thread::JoinHandle<()>>>,
@@ -658,6 +664,8 @@ impl Supervisor {
             started_at: now,
         };
         Self {
+            #[cfg(test)]
+            offline_recovery: None,
             hw,
             worker: Mutex::new(()),
             reconnect: Mutex::new(None),
@@ -705,6 +713,26 @@ impl Supervisor {
     }
 
     pub fn boot(&self) {
+        #[cfg(test)]
+        if let Some(startup) = &self.offline_recovery {
+            let Some(check) = startup.take() else { return };
+            let decision = check();
+            let mut s = self.lock();
+            if decision != Decision::Clear {
+                // Recovery is the only work for this lifetime, even on success.
+                // Never let the normal hand-back worker retry an uncertain bind.
+                s.state = if decision == Decision::Restored {
+                    RadioState::Off
+                } else {
+                    RadioState::Error
+                };
+                s.detail = format!("offline recovery: {decision:?}");
+                drop(s);
+                self.publish();
+                return;
+            }
+            s.rt.shutdown = false;
+        }
         if let Err(e) = self.hw.initialize() {
             let mut s = self.lock();
             s.state = RadioState::Error;
@@ -794,6 +822,10 @@ impl Supervisor {
     }
     fn dispatch(&self, id: u64, cmd: &Value, now: Instant) -> Vec<Value> {
         let action = cmd["do"].as_str().unwrap_or("");
+        #[cfg(test)]
+        if self.offline_recovery.is_some() && self.lock().rt.shutdown && action != "status" {
+            return vec![];
+        }
         let mut replies = vec![];
         if action == "cards" {
             return vec![

@@ -25,6 +25,20 @@ pub struct MockHardwareBackend {
     profile: AdapterProfile,
     sim: Mutex<Sim>,
 }
+
+// The ordinary mock is a control for unintended calls, never an AE profile.
+#[cfg(test)]
+pub(crate) fn offline_supervisor(startup: Startup) -> (Supervisor, impl Fn() -> Vec<String>) {
+    let hw = Arc::new(MockHardwareBackend::new(ChipKind::Iwx));
+    let mut supervisor = Supervisor::with_backend(
+        ServiceConfig::default(),
+        &RadioPluginHost::default(),
+        hw.clone(),
+    );
+    supervisor.lock().rt.shutdown = true;
+    supervisor.offline_recovery = Some(startup);
+    (supervisor, move || hw.state().ops.clone())
+}
 impl MockHardwareBackend {
     pub fn new(chip: ChipKind) -> Self {
         Self::with_profile(

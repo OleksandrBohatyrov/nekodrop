@@ -65,7 +65,7 @@ enum Phase {
     Verified,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Record {
     schema: u8,
@@ -277,10 +277,19 @@ fn capture(dir: &Path, session: Session, proxy: Package, inventory: &Inventory) 
 
 fn resume(dir: &Path, expected: &Session, backend: &mut impl RecoveryBackend) -> Result<Outcome> {
     let mut file = open(dir, false)?;
-    let mut record = read(&mut file)?;
+    let record = read(&mut file)?;
     if record.snapshot.session != *expected {
         return Err(Error::Blocked);
     }
+    reconcile(record, backend, |r, phase| advance(&mut file, r, phase))
+}
+
+fn reconcile(
+    mut record: Record,
+    backend: &mut impl RecoveryBackend,
+    mut commit: impl FnMut(&mut Record, Phase) -> Result<()>,
+) -> Result<Outcome> {
+    let expected = &record.snapshot.session.clone();
     let inventory = backend.observe()?;
     let current = inventory.current(expected)?;
     if let Phase::Intent(boot) = record.phase {
@@ -293,7 +302,7 @@ fn resume(dir: &Path, expected: &Session, backend: &mut impl RecoveryBackend) ->
             return Ok(Outcome::Quarantined);
         }
         if record.phase != Phase::Verified {
-            advance(&mut file, &mut record, Phase::Verified)?;
+            commit(&mut record, Phase::Verified)?;
         }
         return Ok(Outcome::Verified);
     }
@@ -301,7 +310,7 @@ fn resume(dir: &Path, expected: &Session, backend: &mut impl RecoveryBackend) ->
         return Ok(Outcome::Quarantined);
     }
     inventory.exact_package(&record.snapshot.native)?;
-    advance(&mut file, &mut record, Phase::Intent(inventory.boot))?;
+    commit(&mut record, Phase::Intent(inventory.boot))?;
     // A changed target after the durable intent consumes the attempt too.
     let fresh = backend.observe()?;
     if fresh.boot != inventory.boot || fresh.current(expected)? != &record.snapshot.proxy {
@@ -310,7 +319,7 @@ fn resume(dir: &Path, expected: &Session, backend: &mut impl RecoveryBackend) ->
     let image = fresh.exact_package(&record.snapshot.native)?;
     match backend.restore_once(&record.snapshot, image) {
         Receipt::Applied => {
-            advance(&mut file, &mut record, Phase::Checking)?;
+            commit(&mut record, Phase::Checking)?;
             Ok(Outcome::CheckAgain)
         }
         Receipt::RebootRequired => Ok(Outcome::AwaitReboot),
@@ -320,3 +329,6 @@ fn resume(dir: &Path, expected: &Session, backend: &mut impl RecoveryBackend) ->
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(crate) mod coordinator;
