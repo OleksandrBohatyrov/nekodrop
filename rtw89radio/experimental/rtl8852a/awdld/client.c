@@ -49,7 +49,8 @@ int main(int argc, char **argv) {
 #ifdef AX_OWL
     int pair = !strncmp(argv[3],"pair_",5);
     if (pair) {
-        REQUIRE(argv[3][5] == 'a' || argv[3][5] == 'b');
+        REQUIRE(argv[3][5] == 'a' || argv[3][5] == 'b' || !strcmp(argv[3],"pair_cmesh"));
+        if (argv[3][5] == 'c') address[5] = 8;
         if (argv[3][5] == 'b') address[5] = 7;
     }
 #endif

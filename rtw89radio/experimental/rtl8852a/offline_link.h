@@ -22,12 +22,13 @@ public:
   Result receive(fw::Bytes descriptor, uint8_t channel, int8_t dbm);
   Result receive_virtual_data(fw::Bytes descriptor, uint8_t channel, int8_t dbm);
   Result receive_virtual_ip(fw::Bytes descriptor, uint8_t channel, int8_t dbm);
+  Result receive_mesh(fw::Bytes descriptor, uint8_t channel, int8_t dbm);
   Error disconnect() { return cycle_.shutdown(); }
   const bringup::Cycle& cycle() const { return cycle_; }
   uint8_t channel() const { return channel_; }
   static constexpr bool tx_allowed = false;
 private:
-  enum class Frame { action, fixture, ip };
+  enum class Frame { action, fixture, ip, mesh };
   Result receive_frame(fw::Bytes, uint8_t, int8_t, Frame);
   Status check();
   bringup::Cycle cycle_;

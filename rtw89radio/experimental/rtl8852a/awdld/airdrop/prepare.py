@@ -52,7 +52,7 @@ code = code.replace("use tokio::net::TcpStream;", "")
 code = code.replace("Ipv6Addr, SocketAddr, SocketAddrV6", "Ipv6Addr")
 code = code.replace("is_web_link, tune_socket, DEFAULT_MODEL", "is_web_link, DEFAULT_MODEL")
 sender.write_text(code + '\n#[cfg(test)]\n#[path = "ax_session.rs"]\nmod ax_session;\n', encoding="utf-8")
-for name in ("session", "tls", "network"):
+for name in ("session", "tls", "network", "mesh"):
     shutil.copyfile(Path(__file__).with_name(name + ".rs"), src / f"ax_{name}.rs")
 
 # Extend only the detached workspace. Keep Cargo --locked for every dependency.
@@ -61,7 +61,8 @@ with (src.parent / "Cargo.toml").open("a", encoding="utf-8") as out:
 [dev-dependencies.smoltcp]
 version = "=0.12.0"
 default-features = false
-features = ["std", "medium-ip", "proto-ipv6", "socket-tcp", "socket-udp"]
+features = ["std", "medium-ip", "medium-ethernet", "proto-ipv6", "proto-ipv6-hbh",
+            "multicast", "socket-tcp", "socket-udp"]
 """)
 lock = root / "rust/Cargo.lock"
 code = lock.read_text(encoding="utf-8")

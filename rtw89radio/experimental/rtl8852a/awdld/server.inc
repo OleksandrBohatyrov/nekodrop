@@ -29,6 +29,7 @@ void client_session(HANDLE endpoint, std::string_view mode) {
   const bool owl = mode.starts_with("owl_");
   const bool pair = mode.starts_with("pair_");
   const bool ip = mode == "pair_ip";
+  const bool mesh = mode == "pair_mesh";
   CHECK(pair || owl || mode == "exchange" || mode == "queue_limit" || mode == "version" || mode == "truncated" ||
         mode == "oversized" || mode == "replacement");
   Rig r;
@@ -52,24 +53,34 @@ void client_session(HANDLE endpoint, std::string_view mode) {
         uint16_t length = 0;
         transfer(input,reinterpret_cast<uint8_t*>(&length),sizeof(length),false);
         if (pair && !length) {
-          CHECK(count >= (ip || mode == "pair_relay" ? 2u : 3u));
+          CHECK(count >= (mesh ? 4u : ip || mode == "pair_relay" ? 2u : 3u));
           auto idle = read_command(endpoint);
           CHECK(idle.size() == 9 && idle[0] == RADIO_LINK_SET_CHANNEL && !idle[8]);
           CHECK(radio.command(idle) == link::Status::ok);
           break;
         }
         ++count;
-        CHECK(count <= (ip ? 257u : mode == "pair_relay" ? 65u : 32u));
+        CHECK(count <= (mesh ? 259u : ip ? 257u : mode == "pair_relay" ? 65u : 32u));
         CHECK(length >= 40 && length <= 2048);
         Wire packet(16+length,0);
         packet[0] = static_cast<uint8_t>(length);
         packet[1] = static_cast<uint8_t>(length >> 8);
         transfer(input,packet.data()+16,length,false);
-        const bool data = pair && count > 2;
+        const bool data = pair && count > (mesh ? 4u : 2u);
         auto receive_data = [&] {
+          if (mesh) return radio.receive_mesh(packet,149,-42);
           return ip ? radio.receive_virtual_ip(packet,149,-42)
                     : radio.receive_virtual_data(packet,149,-42);
         };
+        if (mesh && data && (packet[20] & 1)) {
+          CHECK(length >= 88);
+          CHECK(std::get<link::Status>(radio.receive_virtual_ip(packet,149,-42)) == link::Status::bad_frame);
+          for (size_t pos : {9u,47u,63u,79u}) {
+            packet[16+pos] ^= 1;
+            CHECK(std::get<link::Status>(receive_data()) == link::Status::filtered);
+            packet[16+pos] ^= 1;
+          }
+        }
         if (data && count == 3) {
           CHECK(length >= 80);
           CHECK(std::get<link::Status>(radio.receive(packet,149,-42)) == link::Status::bad_frame);

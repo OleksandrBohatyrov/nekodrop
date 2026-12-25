@@ -143,23 +143,28 @@ static int read_record(struct node *n, unsigned round, struct file *file,
     return 0;
 }
 
-/* The controller chooses a direction and supplies only application bytes.
- * The peer returns bytes from OWL's decoded Ethernet packet. */
-static int relay(struct node *n, uint64_t time, int raw_ip) {
+/* Mesh mode exchanges Ethernet frames. OWL supplies its own link headers. */
+static int relay(struct node *n, uint64_t time, int raw_ip, int mesh) {
     CHECK(_setmode(_fileno(stdin),_O_BINARY) != -1);
     for (unsigned step=0; step<(raw_ip ? 256u : 64u); ++step) {
         uint16_t len;
         CHECK(fread(&len,sizeof(len),1,stdin) == 1);
         if (!len) return 0;
         advance_clock(time += 65536);
-        uint8_t ip[1280], frame[RADIO_CLIENT_MAX_FRAME] = {0};
+        uint8_t ip[1294], frame[RADIO_CLIENT_MAX_FRAME] = {0};
         unsigned offset = raw_ip ? 0 : 40;
-        unsigned limit = raw_ip ? 1280 : 1024;
+        unsigned limit = mesh ? 1294 : raw_ip ? 1280 : 1024;
         if (len != UINT16_MAX) {
             CHECK(len <= limit && fread(ip+offset,1,len,stdin) == len);
             if (!raw_ip) ipv6(ip,n->id,n->peer,len);
-            int size = awdl_init_full_data_frame(frame,&n->self,&n->other,ip,
-                                                offset+len,&n->state,&n->wifi);
+            struct ether_addr dst = n->other;
+            if (mesh) {
+                CHECK(len >= 62 && !memcmp(ip+6,&n->self,6) && ip[12] == 0x86 && ip[13] == 0xdd);
+                memcpy(&dst,ip,6);
+            }
+            unsigned skip = mesh ? 14 : 0;
+            int size = awdl_init_full_data_frame(frame,&n->self,&dst,ip+skip,
+                                                offset+len-skip,&n->state,&n->wifi);
             CHECK(!emit(frame,size));
             continue;
         }
@@ -173,15 +178,22 @@ static int relay(struct node *n, uint64_t time, int raw_ip) {
         int result = awdl_rx(input,&out,&n->state);
         buf_free(input);
         CHECK(result == RX_OK && packet && out.next == &packet+1);
-        CHECK(buf_len(packet) > 54 && (unsigned)buf_len(packet) <= 14+offset+limit);
+        unsigned strip = mesh ? 0 : 14+offset;
+        CHECK(buf_len(packet) > 54 && (unsigned)buf_len(packet) <= strip+limit);
         const uint8_t *eth = buf_data(packet);
-        len = (uint16_t)(buf_len(packet)-14-offset);
+        len = (uint16_t)(buf_len(packet)-strip);
         if (!raw_ip) ipv6(ip,n->peer,n->id,len);
-        CHECK(!memcmp(eth,&n->self,6) && !memcmp(eth+6,&n->other,6));
+        if (mesh) {
+            struct ether_addr src;
+            struct awdl_peer *peer = NULL;
+            memcpy(&src,eth+6,6);
+            CHECK(awdl_peer_get(n->state.peers.peers,&src,&peer) == PEERS_OK && peer && peer->is_valid);
+            CHECK((eth[0] & 1) || !memcmp(eth,&n->self,6));
+        } else CHECK(!memcmp(eth,&n->self,6) && !memcmp(eth+6,&n->other,6));
         CHECK(eth[12] == 0x86 && eth[13] == 0xdd);
         if (!raw_ip) CHECK(!memcmp(eth+14,ip,40));
         CHECK(fwrite(&len,sizeof(len),1,stdout) == 1);
-        CHECK(fwrite(eth+14+offset,1,len,stdout) == len && !fflush(stdout));
+        CHECK(fwrite(eth+strip,1,len,stdout) == len && !fflush(stdout));
         buf_free(packet);
     }
     return 1;
@@ -194,7 +206,8 @@ int exchange_files(const char *mode, struct radio_client *client, unsigned id) {
                      .self={{2,0,0,0,0,(uint8_t)id}}, .other={{2,0,0,0,0,(uint8_t)peer}}};
     uint64_t time = 100000000;
     advance_clock(time);
-    awdl_init_state(&n.state,id == 1 ? "left" : "right",&n.self,CHAN_OPCLASS_149,time);
+    int mesh = !strcmp(mode,"mesh");
+    awdl_init_state(&n.state,id == 1 ? "left" : id == 7 ? "right" : "third",&n.self,CHAN_OPCLASS_149,time);
     n.state.channel.current = CHAN_OPCLASS_149;
     ieee80211_init_state(&n.wifi);
     CHECK(!awdl_peers_length(n.state.peers.peers));
@@ -204,13 +217,15 @@ int exchange_files(const char *mode, struct radio_client *client, unsigned id) {
         int len = awdl_init_full_action_frame(frame,&n.state,&n.wifi,i ? AWDL_ACTION_MIF : AWDL_ACTION_PSF);
         CHECK(!emit(frame,len));
         CHECK(!receive_action(client,&n.state,RX_OK));
+        if (mesh) CHECK(!receive_action(client,&n.state,RX_OK));
         awdl_election_run(&n.state.election,&n.state.peers);
     }
     struct awdl_peer *found = NULL;
     CHECK(awdl_peer_get(n.state.peers.peers,&n.other,&found) == PEERS_OK);
     CHECK(found && found->is_valid && found->sent_mif);
-    if (!strcmp(mode,"relay") || !strcmp(mode,"ip")) {
-        CHECK(!relay(&n,time,!strcmp(mode,"ip")));
+    if (mesh) CHECK(awdl_peers_length(n.state.peers.peers) == 2);
+    if (mesh || !strcmp(mode,"relay") || !strcmp(mode,"ip")) {
+        CHECK(!relay(&n,time,mesh || !strcmp(mode,"ip"),mesh));
         const uint8_t idle = 0;
         CHECK(!radio_client_send(client,RADIO_LINK_SET_CHANNEL,&idle,1));
         awdl_peers_free(n.state.peers.peers);

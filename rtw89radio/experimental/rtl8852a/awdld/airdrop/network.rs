@@ -10,12 +10,16 @@ use std::collections::VecDeque;
 use std::net::Ipv6Addr;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 
+#[path = "ax_mesh.rs"]
+mod mesh;
+
 const MTU: usize = 1280;
 const DNS: u16 = 5353;
 const CLIENT: u16 = 49152;
 
 #[derive(Default)]
 struct Memory {
+    ethernet: bool,
     rx: VecDeque<Vec<u8>>,
     tx: VecDeque<Vec<u8>>,
 }
@@ -29,7 +33,7 @@ impl RxToken for Rx {
 
 impl TxToken for Tx<'_> {
     fn consume<R, F: FnOnce(&mut [u8]) -> R>(self, len: usize, f: F) -> R {
-        assert!(len <= MTU && self.0.len() < 32);
+        assert!(len <= MTU + 14 && self.0.len() < 32);
         let mut packet = vec![0; len];
         let result = f(&mut packet);
         self.0.push_back(packet);
@@ -49,8 +53,8 @@ impl Device for Memory {
 
     fn capabilities(&self) -> DeviceCapabilities {
         let mut caps = DeviceCapabilities::default();
-        caps.medium = Medium::Ip;
-        caps.max_transmission_unit = MTU;
+        caps.medium = if self.ethernet { Medium::Ethernet } else { Medium::Ip };
+        caps.max_transmission_unit = if self.ethernet { MTU+14 } else { MTU };
         caps
     }
 }
@@ -66,8 +70,13 @@ struct Node {
 impl Node {
     fn new(side: u8, stream: bool) -> Self {
         let addr: Ipv6Addr = if side == A { "fe80::1" } else { "fe80::7" }.parse().unwrap();
-        let mut device = Memory::default();
-        let mut config = Config::new(HardwareAddress::Ip);
+        Self::build(side, addr, stream, HardwareAddress::Ip)
+    }
+
+    fn build(side: u8, addr: Ipv6Addr, stream: bool, hardware: HardwareAddress) -> Self {
+        let ethernet = matches!(hardware, HardwareAddress::Ethernet(_));
+        let mut device = Memory { ethernet, ..Memory::default() };
+        let mut config = Config::new(hardware);
         config.random_seed = u64::from(side);
         let mut iface = Interface::new(config, &mut device, Instant::from_millis(0));
         iface.update_ip_addrs(|ips| ips.push(IpCidr::new(addr.into(), 64)).unwrap());
@@ -82,6 +91,7 @@ impl Node {
         } else {
             let buffer = || udp::PacketBuffer::new(vec![udp::PacketMetadata::EMPTY; 2], vec![0; MTU]);
             let mut socket = udp::Socket::new(buffer(), buffer());
+            if ethernet { socket.set_hop_limit(Some(255)); }
             socket.bind((addr, DNS)).unwrap();
             sockets.add(socket)
         };
@@ -177,7 +187,11 @@ impl Trace {
 pub(super) async fn tcp(link: &mut Link, left: DuplexStream, right: DuplexStream, port: u16,
                          scenario: Option<Scenario>, requested: Fault) {
     let fault = if scenario == Some(Scenario::Accept) { requested } else { Fault::Clean };
-    let mut nodes = [Node::new(A, true), Node::new(B, true)];
+    let mut nodes = match link.2 {
+        Some(target) => [mesh::node(0, true), mesh::node(target, true)],
+        None => [Node::new(A, true), Node::new(B, true)],
+    };
+    let mut neighbors = link.2.map(mesh::Neighbors::new);
     let client = nodes[0].addr;
     let server = nodes[1].addr;
     nodes[1].socket().listen((server, port)).unwrap();
@@ -191,7 +205,13 @@ pub(super) async fn tcp(link: &mut Link, left: DuplexStream, right: DuplexStream
     let mut buf = [0; 8192];
     for tick in 0..4000 {
         for node in &mut nodes { node.poll(tick * 5); }
-        for i in 0..2 { trace.route(link, &mut nodes, i, fault).await; }
+        for i in 0..2 {
+            if let Some(lan) = neighbors.as_mut() {
+                lan.route(link, &mut nodes, i, &mut trace, tick * 5).await;
+            } else {
+                trace.route(link, &mut nodes, i, fault).await;
+            }
+        }
         if !established {
             established = nodes.iter_mut().all(|n| n.socket().state() == tcp::State::Established);
             if !established { continue; }
@@ -221,6 +241,7 @@ pub(super) async fn tcp(link: &mut Link, left: DuplexStream, right: DuplexStream
             }
         }
         if nodes.iter_mut().all(|n| !n.socket().is_open()) {
+            if let Some(lan) = &neighbors { lan.verify(); }
             assert_eq!(trace.syn, [true; 2]);
             assert_eq!(trace.fin, [true; 2]);
             assert_eq!(eof, [true; 2]);

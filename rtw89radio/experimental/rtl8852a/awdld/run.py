@@ -106,6 +106,59 @@ def relay(nodes, radios, mode):
         send(proc.stdin, b"\0\0")
 
 
+def mesh(nodes, radios, probe):
+    macs = [bytes([2, 0, 0, 0, 0, n]) for n in (1, 7, 8)]
+    for _ in range(2):
+        for i, node in enumerate(nodes):
+            action = read_packet(node.stdout, 2048)
+            for j, radio in enumerate(radios):
+                if i != j:
+                    send(radio.stdin, action)
+
+    def route(i, packet):
+        if len(packet) < 64 or packet[8:14] != macs[i]:
+            raise ValueError("unexpected Ethernet sender")
+        send(nodes[i].stdin, packet)
+        frame = read_packet(nodes[i].stdout, 2048)
+        dst = frame[6:12]
+        if dst != packet[2:8] or frame[12:18] != macs[i]:
+            raise ValueError("unexpected OWL addresses")
+        targets = [j for j in range(3) if j != i and (dst[0] & 1 or dst == macs[j])]
+        if not targets:
+            raise ValueError("no virtual destination")
+        result = bytearray([len(targets)])
+        for j in targets:
+            send(radios[j].stdin, frame)
+            send(nodes[j].stdin, b"\xff\xff")
+            decoded = read_packet(nodes[j].stdout, 1294)
+            if decoded != packet:
+                raise RuntimeError("mesh frame mismatch")
+            result.append(j)
+            result.extend(decoded)
+        return result
+
+    if probe:
+        for i, mac in enumerate(macs):
+            # Transport fixture only. UDP checksums are exercised in smoltcp.
+            frame = (b"\x33\x33\0\0\0\xfb" + mac + b"\x86\xdd\x60\0\0\0\0\x08\x11\xff"
+                     + b"\xfe\x80" + bytes(13) + mac[-1:] + b"\xff\x02" + bytes(13)
+                     + b"\xfb\x14\xe9\x14\xe9\0\x08\0\0")
+            if route(i, len(frame).to_bytes(2, "little") + frame)[0] != 2:
+                raise RuntimeError("incomplete multicast")
+    else:
+        for _ in range(256):
+            sender = sys.stdin.buffer.read(1)
+            if sender == b".":
+                break
+            if sender not in (b"\0", b"\1", b"\2"):
+                raise ValueError("invalid virtual sender")
+            send(sys.stdout.buffer, route(sender[0], read_packet(sys.stdin.buffer, 1294)))
+        else:
+            raise ValueError("mesh budget exhausted")
+    for proc in nodes + radios:
+        send(proc.stdin, b"\0\0")
+
+
 def run(backend, client, mode):
     with ExitStack() as children:
         processes = []
@@ -117,7 +170,14 @@ def run(backend, client, mode):
 
         with ExitStack() as handles:
             server, peer = private_pipe(handles)
-            if mode in ("relay", "probe", "ip", "ip_probe"):
+            if mode in ("mesh", "mesh_probe"):
+                pairs = [(server, peer), private_pipe(handles), private_pipe(handles)]
+                nodes = [start(launch(client, handle, "pair_" + side + "mesh",
+                                      subprocess.PIPE, subprocess.PIPE))
+                         for side, (_, handle) in zip("abc", pairs)]
+                radios = [start(launch(backend, handle, "pair_mesh", subprocess.PIPE,
+                                       subprocess.DEVNULL)) for handle, _ in pairs]
+            elif mode in ("relay", "probe", "ip", "ip_probe"):
                 kind = "ip" if mode.startswith("ip") else "relay"
                 other, second = private_pipe(handles)
                 nodes = [start(launch(client, handle, "pair_" + side + kind,
@@ -143,13 +203,16 @@ def run(backend, client, mode):
                 start(launch(backend, server, mode, frames))
                 start(launch(client, peer, mode))
         # Parent copies must close before either peer waits for EOF.
-        if mode in ("relay", "probe", "ip", "ip_probe"):
+        if mode in ("relay", "probe", "ip", "ip_probe", "mesh", "mesh_probe"):
             # Bound blocking reads even when the parent abandons a session.
             guard = threading.Timer(30, lambda: [stop(p) for p in processes])
             guard.daemon = True
             guard.start()
             children.callback(guard.cancel)
-            relay(nodes, radios, mode)
+            if mode.startswith("mesh"):
+                mesh(nodes, radios, mode == "mesh_probe")
+            else:
+                relay(nodes, radios, mode)
         deadline = time.monotonic() + 15
         for proc in processes:
             if proc.wait(timeout=max(0, deadline - time.monotonic())) != 0:

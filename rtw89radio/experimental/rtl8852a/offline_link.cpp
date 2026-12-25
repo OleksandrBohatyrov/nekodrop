@@ -86,6 +86,53 @@ Result Offline::receive_virtual_ip(fw::Bytes bytes, uint8_t channel, int8_t dbm)
   return receive_frame(bytes,channel,dbm,Frame::ip);
 }
 
+Result Offline::receive_mesh(fw::Bytes bytes, uint8_t channel, int8_t dbm) {
+  return receive_frame(bytes,channel,dbm,Frame::mesh);
+}
+
+// Fixed three-node lab. Only mDNS and solicited-node traffic may fan out.
+static bool mesh_frame(fw::Bytes frame, const Mac& local) {
+  const auto ip = frame.subspan(40);
+  const auto member = [](uint8_t id) { return id == 1 || id == 7 || id == 8; };
+  const auto unicast = [](uint8_t id) {
+    std::array<uint8_t,16> addr{0xfe,0x80};
+    addr.back() = id;
+    return addr;
+  };
+  const uint8_t src = frame[15], dst = local[5];
+  if (ip.size() < 48 || ip.size() > 1280 || !ip[7] || !member(src) || !member(dst) ||
+      src == dst || local != Mac{2,0,0,0,0,dst} ||
+      !matches(frame.subspan(10),Mac{2,0,0,0,0,src}) ||
+      !std::equal(ip.begin()+8,ip.begin()+24,unicast(src).begin())) return false;
+  if (ip[6] == 17) {
+    std::array<uint8_t,16> group{0xff,2};
+    group.back() = 0xfb;
+    return matches(frame.subspan(4),Mac{0x33,0x33,0,0,0,0xfb}) &&
+           std::equal(group.begin(),group.end(),ip.begin()+24) && ip[7] == 255 &&
+           ip[40] == 0x14 && ip[41] == 0xe9 && ip[42] == 0x14 && ip[43] == 0xe9 &&
+           ip[44] == ip[4] && ip[45] == ip[5];
+  }
+  if (ip[6] == 58) {
+    if (ip.size() != 72 || ip[7] != 255 || ip[41] || ip[65] != 1 ||
+        !matches(ip.subspan(66),Mac{2,0,0,0,0,src})) return false;
+    const auto target = ip[63];
+    if (!member(target) || !std::equal(ip.begin()+48,ip.begin()+64,unicast(target).begin()))
+      return false;
+    if (ip[40] == 135) {
+      std::array<uint8_t,16> group{0xff,2};
+      group[11] = 1;
+      group[12] = 0xff;
+      group[15] = target;
+      return ip[64] == 1 && target != src &&
+             matches(frame.subspan(4),Mac{0x33,0x33,0xff,0,0,target}) &&
+             std::equal(group.begin(),group.end(),ip.begin()+24);
+    }
+    if (ip[40] != 136 || ip[64] != 2 || target != src) return false;
+  } else if (ip[6] != 6 || ip.size() < 60) return false;
+  return matches(frame.subspan(4),local) &&
+         std::equal(ip.begin()+24,ip.begin()+40,unicast(dst).begin());
+}
+
 Result Offline::receive_frame(fw::Bytes bytes, uint8_t channel, int8_t dbm, Frame kind) {
   const bool data = kind != Frame::action;
   if (auto state = check(); state != Status::ok) return state;
@@ -108,15 +155,17 @@ Result Offline::receive_frame(fw::Bytes bytes, uint8_t channel, int8_t dbm, Fram
     return Status::filtered;
   Reception out;
   if (data) {
-    // Only the OWL fixture's unicast, unaggregated Data + LLC + AWDL + IPv6.
+    // Unaggregated OWL Data + LLC + AWDL + IPv6.
     constexpr uint8_t prefix[]{0xaa,0xaa,3,0,0x17,0xf2,8,0,3,4};
-    if (frame.size() < 80 || frame[0] != 8 || frame[1] || (frame[4] & 1) ||
+    if (frame.size() < 80 || frame[0] != 8 || frame[1] || (kind != Frame::mesh && (frame[4] & 1)) ||
         (frame[10] & 1) || matches(frame.subspan(10),Mac{}) || matches(frame.subspan(10),address_) ||
         !std::equal(std::begin(prefix),std::end(prefix),frame.begin()+24) ||
         frame[36] || frame[37] || frame[38] != 0x86 || frame[39] != 0xdd ||
         (frame[40] >> 4) != 6 ||
         frame.size()-80 != (size_t{frame[44]} << 8) + frame[45]) return Status::bad_frame;
-    if (kind == Frame::ip) {
+    if (kind == Frame::mesh) {
+      if (!mesh_frame(frame,address_)) return Status::filtered;
+    } else if (kind == Frame::ip) {
       // Only fixed virtual unicast endpoints. The stack verifies transport checksums.
       const auto ip = frame.subspan(40);
       if (ip.size() > 1280 || !ip[7] || (ip[6] != 6 && ip[6] != 17) ||

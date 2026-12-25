@@ -110,7 +110,7 @@ pub(super) async fn exercise(link: &mut Link, addr: Ipv6Addr, settings: Settings
     };
     let found = peer.exchange(link, None,
         sender::receiver_identity(addr, port, 0, peer.client.clone())).await.unwrap().unwrap();
-    assert_eq!(found.name, "Virtual receiver");
+    assert_eq!(found.name, peer.settings.lock().unwrap().name);
     assert_eq!(found.model.as_deref(), Some(receiver::DEFAULT_MODEL));
     let watch = SendWatch::new(Events::stdout(), "s1".into(), bytes.len() as u64,
                                found.certificate, Box::new(|| {}));

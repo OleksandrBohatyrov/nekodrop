@@ -22,16 +22,20 @@ const NAME: &str = "virtual.bin";
 const A: u8 = b'A';
 const B: u8 = b'B';
 
-struct Link(Child, Option<network::Fault>);
+struct Link(Child, Option<network::Fault>, Option<usize>);
 
 impl Link {
     fn open(network: Option<network::Fault>) -> Self {
         let mode = if network.is_some() { "ip" } else { "relay" };
+        Self::launch(mode, network)
+    }
+
+    fn launch(mode: &str, network: Option<network::Fault>) -> Self {
         let child = Command::new("python")
             .args(["-I", &std::env::var("AX_RUN").unwrap(),
                    &std::env::var("AX_BACKEND").unwrap(), &std::env::var("AX_CLIENT").unwrap(), mode])
             .stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true).spawn().unwrap();
-        Self(child, network)
+        Self(child, network, None)
     }
 
     async fn pass(&mut self, from: u8, data: &[u8]) -> Vec<u8> {
