@@ -31,11 +31,11 @@ impl Site {
     }
 
     fn journal(&self) -> PathBuf {
-        self.owner.journal.join("rtl8852ae-recovery.v1")
+        self.owner.journal.join(JOURNAL_NAME)
     }
 
     fn checkpoint(&self) -> PathBuf {
-        self.owner.checkpoint.join("rtl8852ae-recovery.v1")
+        self.owner.checkpoint.join(JOURNAL_NAME)
     }
 }
 
@@ -183,6 +183,42 @@ fn either_copy_rolled_back_is_blocked_before_observation() {
         let restart = Backend::default();
         boot_parked(&site, &restart, Decision::Blocked);
         assert_eq!(restart.0.lock().unwrap().reads, 0);
+    }
+}
+
+#[test]
+fn loss_of_both_copies_does_not_authorize_normal_boot() {
+    let site = Site::saved();
+    fs::remove_file(site.journal()).unwrap();
+    fs::remove_file(site.checkpoint()).unwrap();
+    let backend = Backend::default();
+    boot_parked(&site, &backend, Decision::Blocked);
+    assert!(site.owner.register(session(), proxy(), &inventory(vendor())).is_err());
+    assert_eq!(backend.0.lock().unwrap().reads, 0);
+}
+
+#[test]
+fn rolling_back_both_copies_cannot_rearm_dispatch() {
+    let site = Site::saved();
+    let old = fs::read(site.journal()).unwrap();
+    boot_parked(&site, &Backend::default(), Decision::Restored);
+    fs::write(site.journal(), &old).unwrap();
+    fs::write(site.checkpoint(), &old).unwrap();
+    let restart = Backend::default();
+    boot_parked(&site, &restart, Decision::Blocked);
+    assert_eq!(restart.0.lock().unwrap().reads, 0);
+}
+
+#[test]
+fn missing_or_partial_pin_is_never_reconstructed() {
+    for len in [0, 1, 31, 32, 33] {
+        let site = Site::saved();
+        let pin = site.owner.checkpoint.join("startup.lock");
+        fs::write(&pin, vec![0; len]).unwrap();
+        let restart = Backend::default();
+        boot_parked(&site, &restart, Decision::Blocked);
+        assert_eq!(restart.0.lock().unwrap().reads, 0);
+        assert_eq!(fs::read(pin).unwrap(), vec![0; len]);
     }
 }
 

@@ -13,6 +13,7 @@ use uuid::Uuid;
 use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
 
 const HARDWARE: &str = r"PCI\VEN_10EC&DEV_8852&SUBSYS_485217AA&REV_00";
+const JOURNAL_NAME: &str = "rtl8852ae-recovery.v1";
 const SLOT: usize = 2048;
 const SIZE: usize = SLOT * 4;
 const DATA: usize = SLOT - 32;
@@ -177,7 +178,7 @@ impl Snapshot {
 
 fn open(dir: &Path, create: bool) -> Result<File> {
     crate::storage::check(dir)?;
-    let path = dir.join("rtl8852ae-recovery.v1");
+    let path = dir.join(JOURNAL_NAME);
     crate::storage::check(&path)?;
     // Exclusive across processes. Never follow a final-component reparse point.
     let f = OpenOptions::new().read(true).write(true).create_new(create)
@@ -289,9 +290,9 @@ fn reconcile(
     backend: &mut impl RecoveryBackend,
     mut commit: impl FnMut(&mut Record, Phase) -> Result<()>,
 ) -> Result<Outcome> {
-    let expected = &record.snapshot.session.clone();
+    let expected = record.snapshot.session.clone();
     let inventory = backend.observe()?;
-    let current = inventory.current(expected)?;
+    let current = inventory.current(&expected)?;
     if let Phase::Intent(boot) = record.phase {
         if boot == inventory.boot {
             return Ok(Outcome::AwaitReboot);
@@ -313,7 +314,7 @@ fn reconcile(
     commit(&mut record, Phase::Intent(inventory.boot))?;
     // A changed target after the durable intent consumes the attempt too.
     let fresh = backend.observe()?;
-    if fresh.boot != inventory.boot || fresh.current(expected)? != &record.snapshot.proxy {
+    if fresh.boot != inventory.boot || fresh.current(&expected)? != &record.snapshot.proxy {
         return Err(Error::Blocked);
     }
     let image = fresh.exact_package(&record.snapshot.native)?;

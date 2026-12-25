@@ -58,7 +58,7 @@ jobs:
           Set-Location (Join-Path $env:RUNNER_TEMP "catalog-$env:GITHUB_RUN_ID")
           cargo test --locked -p nekodrop-service --lib recovery_journal:: -- --test-threads=1 | Tee-Object -Variable report
           if ($LASTEXITCODE -or @($report -match '^test recovery_journal::tests::').Count -lt 12 -or
-              @($report -match '^test recovery_journal::coordinator::tests::').Count -lt 10 -or
+              @($report -match '^test recovery_journal::coordinator::tests::').Count -lt 13 -or
               !($report -match 'test result: ok\. .*0 failed; 0 ignored;')) {
             throw 'Recovery journal checks incomplete'
           }

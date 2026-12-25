@@ -33,6 +33,9 @@ struct Coordinator {
 impl Coordinator {
     // Separate from the journal handle so discovery cannot observe a half-created pair.
     fn lock(&self) -> Result<File> {
+        if self.journal == self.checkpoint {
+            return Err(Error::Blocked);
+        }
         for dir in [&self.journal, &self.checkpoint] {
             crate::storage::check(dir)?;
             if !dir.is_dir() {
@@ -52,18 +55,45 @@ impl Coordinator {
         Ok(file)
     }
 
+    // The persistent lock also pins the last committed record (including session ID).
+    // Loss or rollback of both journal copies must not look like a fresh startup.
+    fn pin(owner: &mut File, record: &Record) -> Result<()> {
+        owner.rewind()?;
+        owner.write_all(&encode(record)?[DATA..])?;
+        owner.sync_all()?;
+        Ok(())
+    }
+
+    fn validate_pin(owner: &mut File, record: &Record) -> Result<()> {
+        if owner.metadata()?.len() != 32 {
+            return Err(Error::Blocked);
+        }
+        let mut digest = [0; 32];
+        owner.rewind()?;
+        owner.read_exact(&mut digest)?;
+        if digest.as_slice() != &encode(record)?[DATA..] {
+            return Err(Error::Blocked);
+        }
+        Ok(())
+    }
+
     fn register(&self, session: Session, proxy: Package, native: &Inventory) -> Result<()> {
-        let _owner = self.lock()?;
-        if self.present()? != (false, false) {
+        let mut owner = self.lock()?;
+        if owner.metadata()?.len() != 0 || self.present()? != (false, false) {
             return Err(Error::Blocked);
         }
         capture(&self.checkpoint, session.clone(), proxy.clone(), native)?;
-        capture(&self.journal, session, proxy, native)
+        capture(&self.journal, session, proxy, native)?;
+        let saved = read(&mut open(&self.checkpoint, false)?)?;
+        if saved != read(&mut open(&self.journal, false)?)? {
+            return Err(Error::Blocked);
+        }
+        Self::pin(&mut owner, &saved)
     }
 
     fn present(&self) -> Result<(bool, bool)> {
         let exists = |dir: &Path| -> Result<bool> {
-            let path = dir.join("rtl8852ae-recovery.v1");
+            let path = dir.join(JOURNAL_NAME);
             crate::storage::check(&path)?;
             Ok(path.try_exists()?)
         };
@@ -71,9 +101,9 @@ impl Coordinator {
     }
 
     fn coordinate(&self, backend: &mut impl RecoveryBackend) -> Result<Decision> {
-        let _owner = self.lock()?;
+        let mut owner = self.lock()?;
         match self.present()? {
-            (false, false) => return Ok(Decision::Clear),
+            (false, false) if owner.metadata()?.len() == 0 => return Ok(Decision::Clear),
             (true, true) => {}
             _ => return Err(Error::Blocked),
         }
@@ -83,13 +113,15 @@ impl Coordinator {
         for pass in 0..2 {
             let mut witness = read(&mut checkpoint)?;
             let record = read(&mut journal)?;
+            Self::validate_pin(&mut owner, &witness)?;
             if witness != record || (pass == 1 && record.phase != Phase::Checking) {
                 return Err(Error::Blocked);
             }
             let outcome = reconcile(record, backend, |r, next| {
                 // A crash between the two syncs leaves a detectable disagreement.
                 advance(&mut checkpoint, &mut witness, next)?;
-                advance(&mut journal, r, next)
+                advance(&mut journal, r, next)?;
+                Self::pin(&mut owner, r)
             })?;
             match outcome {
                 Outcome::Verified => return Ok(Decision::Restored),
