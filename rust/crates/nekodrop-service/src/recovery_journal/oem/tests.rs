@@ -42,6 +42,7 @@ fn wrong_platform_or_dependencies_are_not_inferred() {
         ("ServiceType=1", "ServiceType=2"),
         (r"%13%\fixture.sys", r"%13%\other.sys"),
         ("[Native]", "[Missing]"),
+        ("[Models.NTamd64]", "[Models.NTarm64]"),
         ("[Install.NTamd64.Services]", "[Other.Services]"),
     ] {
         assert_eq!(validate(&changed_inf(from, to), &vendor()), Err(Fault::Inf), "{to}");

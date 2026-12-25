@@ -123,6 +123,21 @@ fn check_inf(bytes: &[u8], expected: &Package) -> Result<(), Fault> {
         }
     }
 
+    // Validate the section graph before checking identity fields. A missing
+    // section is a layout error even if it would also hide the service name.
+    let layout = BTreeSet::from([
+        "Version",
+        "Manufacturer",
+        "Models.NTamd64",
+        "DestinationDirs",
+        "Install.NTamd64",
+        "Install.NTamd64.Services",
+        "Native",
+    ]);
+    if sections != layout {
+        return Err(Fault::Inf);
+    }
+
     // Only the referenced model, install and service sections count. Every
     // directive must be consumed; extra dependencies are unsupported.
     let required = [
@@ -155,7 +170,7 @@ fn check_inf(bytes: &[u8], expected: &Package) -> Result<(), Fault> {
     {
         return Err(Fault::Identity);
     }
-    if sections.len() != 7 || !entries.is_empty() {
+    if !entries.is_empty() {
         return Err(Fault::Inf);
     }
     Ok(())
