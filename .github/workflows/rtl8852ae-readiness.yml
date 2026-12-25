@@ -36,6 +36,9 @@ jobs:
           ./tests/rtl8852ae/selection.ps1
           ./tests/rtl8852ae/recovery.ps1
           pwsh -NoProfile -File installer/restore.ps1 -SelfTest
+      - name: Windows PowerShell recovery self-test
+        shell: powershell
+        run: ./installer/restore.ps1 -SelfTest
       - name: Rust catalog in isolated test copy
         if: success() || failure()
         run: |

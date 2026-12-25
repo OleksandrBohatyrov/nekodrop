@@ -930,11 +930,17 @@ pub fn match_profile<'a>(
     let mut rev = None;
     for field in hardware.split('&').skip(2) {
         if let Some(value) = field.strip_prefix("SUBSYS_") {
-            if value.len() != 8 || !value.bytes().all(|b| b.is_ascii_hexdigit()) || subsys.replace(value).is_some() {
+            if value.len() != 8
+                || !value.bytes().all(|b| b.is_ascii_hexdigit())
+                || subsys.replace(value).is_some()
+            {
                 return None;
             }
         } else if let Some(value) = field.strip_prefix("REV_") {
-            if value.len() != 2 || !value.bytes().all(|b| b.is_ascii_hexdigit()) || rev.replace(value).is_some() {
+            if value.len() != 2
+                || !value.bytes().all(|b| b.is_ascii_hexdigit())
+                || rev.replace(value).is_some()
+            {
                 return None;
             }
         }

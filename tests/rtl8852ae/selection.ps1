@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 using namespace System.Management.Automation.Language
 $ErrorActionPreference = 'Stop'
+$script:SelfTest = $false
 Set-StrictMode -Version Latest
 
 # Extract reviewed declarations only. Never invoke either script entry point.
@@ -85,6 +86,7 @@ function Find-FixtureInf($Recorded, $Store, $Content, $Id=$hardware) {
 }
 $path = "$root\INF\oem42.inf"
 if ((Find-FixtureInf 'oem42.inf' @() $good) -ne $path) { throw 'recorded package' }
+if (Find-FixtureInf 'oem42.inf' @() $good '') { throw 'missing target accepted' }
 foreach ($wrong in '8852','A85A') {
     $id = $hardware.Replace('B852',$wrong)
     if (Find-FixtureInf 'oem42.inf' @() ($good.Replace($hardware,$id)) $id) { throw 'AE package' }

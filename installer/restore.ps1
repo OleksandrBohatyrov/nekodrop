@@ -345,6 +345,8 @@ function Select-VendorInfPackage(
     if ($valid.Count -eq 1) { return $valid[0] }
     return $null
   }
+  # Only legacy provider-ranking examples in -SelfTest may omit hardware evidence.
+  if (!$script:SelfTest) { return $null }
   foreach ($cand in @($RecordedInfCandidates | Where-Object { $_ })) {
     $path = "$cand".Trim()
     if (-not $path) { continue }
@@ -685,7 +687,10 @@ if (-not $dev) {
   if ($vendor) {
     Assert-UniqueRestoreInstance @(Get-PnpDevice -PresentOnly -ErrorAction Stop) $dev.InstanceId
     $currentInf = (Get-PnpDeviceProperty -InstanceId $dev.InstanceId -KeyName DEVPKEY_Device_DriverInfPath -ErrorAction Stop).Data
-    if (!$currentInf -or $currentInf -ne $dev.DriverInfPath) { throw 'Proxy binding changed.' }
+    $currentService = (Get-PnpDeviceProperty -InstanceId $dev.InstanceId -KeyName DEVPKEY_Device_Service -ErrorAction Stop).Data
+    if (!$currentInf -or $currentInf -ne $dev.DriverInfPath -or "$currentService" -ne $dev.Service) {
+      throw 'Proxy binding changed.'
+    }
     "   binding $vendor"
     $hwid = $busInfo.HardwareId
     # INSTALLFLAG_FORCE: the vendor's INF ranks higher anyway, but the proxy is bound now.
@@ -783,6 +788,7 @@ if ($after) {
     } else {
       "The card is still not on $($afterProfile.Name)'s driver. Restart the PC; if Wi-Fi is still missing, install $($afterProfile.Name)'s Wi-Fi driver from $($afterProfile.DownloadHint)."
     }
+    throw 'Device is still on the proxy. Recovery incomplete.'
   } else {
     if (!$service -or $after.Status -ne 'OK') { throw 'Device status not confirmed.' }
     'Vendor driver present. Verify network connectivity separately.'
