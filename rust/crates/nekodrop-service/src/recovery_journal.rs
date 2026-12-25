@@ -17,6 +17,13 @@ const SLOT: usize = 2048;
 const SIZE: usize = SLOT * 4;
 const DATA: usize = SLOT - 32;
 
+// An erased sector must not make an already issued operation appear unissued.
+fn unused(sequence: u8) -> [u8; SLOT] {
+    let mut slot = [0xa5; SLOT];
+    slot[0] = sequence;
+    slot
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Session {
@@ -84,7 +91,8 @@ struct Inventory {
     boot: Uuid,
     // All candidates in the binding scope, including other instances of the same ID.
     devices: Vec<(String, Candidate)>,
-    packages: Vec<Candidate>,
+    // Opaque local package images, never stored in the recovery file.
+    packages: Vec<(Candidate, Vec<u8>)>,
     idle_proven: bool,
     bind_pending: bool,
     wlan_ok: bool,
@@ -104,14 +112,20 @@ impl Inventory {
         Ok(&device.package)
     }
 
-    fn exact_package(&self, expected: &Package) -> Result<()> {
-        let mut matches = self.packages.iter().filter(|p| {
+    fn exact_package(&self, expected: &Package) -> Result<&[u8]> {
+        let mut matches = self.packages.iter().filter(|(p, _)| {
             p.package.published_inf.eq_ignore_ascii_case(&expected.published_inf)
         });
-        match (matches.next(), matches.next()) {
-            (Some(p), None) if p.trusted && p.hardware == HARDWARE && &p.package == expected => Ok(()),
-            _ => Err(Error::Blocked),
+        let (Some((candidate, bytes)), None) = (matches.next(), matches.next()) else {
+            return Err(Error::Blocked);
+        };
+        let digest: [u8; 32] = Sha256::digest(bytes).into();
+        if !candidate.trusted || candidate.hardware != HARDWARE || &candidate.package != expected
+            || bytes.is_empty() || digest != expected.sha256
+        {
+            return Err(Error::Blocked);
         }
+        Ok(bytes)
     }
 }
 
@@ -123,7 +137,7 @@ enum Receipt {
 
 trait RecoveryBackend {
     fn observe(&mut self) -> Result<Inventory>;
-    fn restore_once(&mut self, snapshot: &Snapshot) -> Receipt;
+    fn restore_once(&mut self, snapshot: &Snapshot, verified_image: &[u8]) -> Receipt;
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -207,7 +221,7 @@ fn read(file: &mut File) -> Result<Record> {
     for sequence in 0..4 {
         let mut slot = [0; SLOT];
         file.read_exact(&mut slot)?;
-        if slot == [0; SLOT] {
+        if slot == unused(sequence) {
             empty = true;
             continue;
         }
@@ -253,6 +267,9 @@ fn capture(dir: &Path, session: Session, proxy: Package, inventory: &Inventory) 
     let mut file = open(dir, true)?;
     let mut initial = [0; SIZE];
     initial[..SLOT].copy_from_slice(&slot);
+    for (index, chunk) in initial.chunks_exact_mut(SLOT).enumerate().skip(1) {
+        chunk.copy_from_slice(&unused(index as u8));
+    }
     file.write_all(&initial)?;
     file.sync_all()?;
     Ok(())
@@ -290,8 +307,8 @@ fn resume(dir: &Path, expected: &Session, backend: &mut impl RecoveryBackend) ->
     if fresh.boot != inventory.boot || fresh.current(expected)? != &record.snapshot.proxy {
         return Err(Error::Blocked);
     }
-    fresh.exact_package(&record.snapshot.native)?;
-    match backend.restore_once(&record.snapshot) {
+    let image = fresh.exact_package(&record.snapshot.native)?;
+    match backend.restore_once(&record.snapshot, image) {
         Receipt::Applied => {
             advance(&mut file, &mut record, Phase::Checking)?;
             Ok(Outcome::CheckAgain)

@@ -40,7 +40,7 @@ fn inventory(package: Package) -> Inventory {
     Inventory {
         boot: Uuid::from_u128(7),
         devices: vec![(session().instance, candidate(package))],
-        packages: vec![candidate(vendor())],
+        packages: vec![(candidate(vendor()), b"synthetic OEM package".to_vec())],
         idle_proven: true,
         bind_pending: false,
         wlan_ok: true,
@@ -86,7 +86,8 @@ impl RecoveryBackend for Fake {
         Ok((self.observe_at)(self.reads))
     }
 
-    fn restore_once(&mut self, snapshot: &Snapshot) -> Receipt {
+    fn restore_once(&mut self, snapshot: &Snapshot, image: &[u8]) -> Receipt {
+        assert_eq!(image, b"synthetic OEM package");
         assert_eq!(snapshot.session, session());
         assert_eq!(snapshot.native, vendor());
         assert_eq!(snapshot.proxy, proxy());
@@ -126,7 +127,7 @@ fn capture_requires_native_proof_and_never_overwrites() {
             4 => state.packages.clear(),
             5 => state.devices[0].1.package.published_inf = r"..\oem42.inf".into(),
             6 => state.idle_proven = false,
-            _ => state.packages[0].trusted = false,
+            _ => state.packages[0].0.trusted = false,
         }
         assert!(capture(dir.path(), session(), proxy(), &state).is_err());
         assert!(!path(&dir).exists());
@@ -141,7 +142,7 @@ fn capture_requires_native_proof_and_never_overwrites() {
 fn missing_conflicting_or_untrusted_evidence_stops_dispatch() {
     let dir = setup();
     let mut fake = Fake::new();
-    for field in 0..17 {
+    for field in 0..18 {
         let mut state = inventory(proxy());
         match field {
             0 => state.devices.clear(),
@@ -153,19 +154,20 @@ fn missing_conflicting_or_untrusted_evidence_stops_dispatch() {
             6 => state.bind_pending = true,
             7 => state.packages.clear(),
             8 => state.packages.push(state.packages[0].clone()),
-            9 => state.packages[0].trusted = false,
-            10 => state.packages[0].hardware.push('0'),
-            11 => state.packages[0].package.version.push('0'),
-            12 => state.packages[0].package.sha256[0] ^= 1,
-            13 => state.packages[0].package.service.push('0'),
-            14 => state.packages[0].package.provider.push('0'),
-            15 => state.packages[0].package.published_inf = "oem55.inf".into(),
+            9 => state.packages[0].0.trusted = false,
+            10 => state.packages[0].0.hardware.push('0'),
+            11 => state.packages[0].0.package.version.push('0'),
+            12 => state.packages[0].0.package.sha256[0] ^= 1,
+            13 => state.packages[0].0.package.service.push('0'),
+            14 => state.packages[0].0.package.provider.push('0'),
+            15 => state.packages[0].0.package.published_inf = "oem55.inf".into(),
+            16 => state.packages[0].1[0] ^= 1,
             _ => state.boot = Uuid::nil(),
         }
         struct Invalid(Option<Inventory>);
         impl RecoveryBackend for Invalid {
             fn observe(&mut self) -> Result<Inventory> { Ok(self.0.take().unwrap()) }
-            fn restore_once(&mut self, _: &Snapshot) -> Receipt { panic!("unexpected bind") }
+            fn restore_once(&mut self, _: &Snapshot, _: &[u8]) -> Receipt { panic!("unexpected bind") }
         }
         assert!(matches!(resume(dir.path(), &session(), &mut Invalid(Some(state))), Err(Error::Blocked)));
     }
@@ -196,6 +198,22 @@ fn changed_instance_after_intent_consumes_attempt() {
         s
     };
     assert_eq!(fake.resume(&dir).unwrap(), Outcome::Quarantined);
+    assert_eq!(fake.calls, 0);
+}
+
+#[test]
+fn substituted_package_after_intent_never_reaches_executor() {
+    let dir = setup();
+    let mut fake = Fake::new();
+    fake.observe_at = |n| {
+        let mut state = inventory(proxy());
+        if n == 2 {
+            state.packages[0].1.push(0);
+        }
+        state
+    };
+    assert!(matches!(fake.resume(&dir), Err(Error::Blocked)));
+    assert_eq!(fake.resume(&dir).unwrap(), Outcome::AwaitReboot);
     assert_eq!(fake.calls, 0);
 }
 
@@ -281,7 +299,7 @@ fn corrupt_or_torn_files_never_fall_back() {
         assert_eq!(fs::read(path(&dir)).unwrap(), bad);
     }
     let mut gap = bytes;
-    gap[SLOT..2*SLOT].fill(0);
+    gap[SLOT..2 * SLOT].copy_from_slice(&unused(1));
     fs::write(path(&dir), gap).unwrap();
     assert!(matches!(restart.resume(&dir), Err(Error::Corrupt)));
     assert_eq!(restart.reads, 0);
@@ -311,9 +329,25 @@ fn valid_checksum_cannot_override_schema_or_transition_rules() {
         assert!(matches!(fake.resume(&dir), Err(Error::Corrupt)));
         let mut file = open(dir.path(), false).unwrap();
         file.seek(SeekFrom::Start(SLOT as u64)).unwrap();
-        file.write_all(&[0; SLOT]).unwrap();
+        file.write_all(&unused(1)).unwrap();
     }
     assert_eq!(fake.reads, 0);
+}
+
+#[test]
+fn erasing_last_intent_does_not_restore_dispatch_permission() {
+    let dir = setup();
+    let mut fake = Fake::new();
+    fake.receipt = Some(Receipt::Unknown);
+    assert_eq!(fake.resume(&dir).unwrap(), Outcome::Quarantined);
+    let mut bytes = fs::read(path(&dir)).unwrap();
+    let mut restart = Fake::new();
+    for erased in [0, 0xff] {
+        bytes[SLOT..2 * SLOT].fill(erased);
+        fs::write(path(&dir), &bytes).unwrap();
+        assert!(matches!(restart.resume(&dir), Err(Error::Corrupt)));
+    }
+    assert_eq!(restart.reads, 0);
 }
 
 // Launch only this test in a child. Exit bypasses Rust destructors while the
@@ -335,7 +369,7 @@ fn crash_at_dispatch_boundary() {
                 Ok(inventory(proxy()))
             }
 
-            fn restore_once(&mut self, _: &Snapshot) -> Receipt {
+            fn restore_once(&mut self, _: &Snapshot, _: &[u8]) -> Receipt {
                 let mut marker = File::create_new("fake-dispatch").unwrap();
                 marker.write_all(b"one").unwrap();
                 marker.sync_all().unwrap();
