@@ -22,7 +22,8 @@ function Get-Definitions($File, $Variables, $Functions) {
     'ProxyServices','ProxyProvider','ProxyInfNames','VendorProfiles') @(
     'Resolve-RestoreTargetDevice','Get-PciVendorDevice','Get-UsbVendorDevice','Test-DeviceBoundToNekodrop',
     'Get-NekodropPublishedInfs','Test-NekodropInfContent','Test-TrustedInfPath','Select-VendorInfPackage',
-    'Parse-DriverVersion','Get-VendorProfile'))
+    'Parse-DriverVersion','Get-VendorProfile','Get-BusVendorDevice','Assert-UniqueRestoreInstance',
+    'Assert-RestoreResult','ConvertFrom-InfText','Test-RestoreInf'))
 
 $cases = @(Import-Csv "$PSScriptRoot/devices.tsv" -Delimiter ([char]9) -Header Name,Id,Expected)
 if ($cases.Count -ne 11) { throw 'incomplete fixtures' }
@@ -46,29 +47,91 @@ foreach ($id in '8852','A85A','8922') {
 $one = @{InstanceId=$cases[0].Id; Service='WUDFRd'; DriverInfPath='oem99.inf'; DriverProvider='winairdrop project'}
 $two = $one.Clone()
 $two.InstanceId = $one.InstanceId.Replace('SIM1','SIM2')
-if ((Resolve-RestoreTargetDevice @($one,$two)) -eq $one -and
-    (Resolve-RestoreTargetDevice @($two,$one)) -eq $two) {
-    '::warning::K7 Recovery target depends on enumeration order. Hardware blocked.'
+function Expect-Stop([scriptblock]$Call, [string]$Message) {
+    try { & $Call } catch {
+        if ($_.Exception.Message -like "$Message*") { return }
+        throw
+    }
+    throw "expected stop: $Message"
 }
+Expect-Stop { Resolve-RestoreTargetDevice @($one,$two) } 'Multiple proxy'
+Expect-Stop { Resolve-RestoreTargetDevice @($two,$one) } 'Multiple proxy'
+Expect-Stop { Resolve-RestoreTargetDevice @($one) } 'Unsupported RTL8852AE'
+$held = $one.Clone()
+$held.InstanceId = 'PCI\VEN_10EC&DEV_B852&SUBSYS_11223344&REV_00\SIM1'
+$peer = $held.Clone()
+$peer.InstanceId = $held.InstanceId.Replace('SIM1','SIM2')
+$peer.Service = 'rtwlane6'
+if ((Resolve-RestoreTargetDevice @($held)) -ne $held) { throw 'supported proxy' }
+Expect-Stop { Resolve-RestoreTargetDevice @($held,$peer) } 'Restore target'
+Expect-Stop { Assert-UniqueRestoreInstance @($peer) $held.InstanceId } 'Restore target'
+Expect-Stop { Assert-UniqueRestoreInstance @() $held.InstanceId } 'Restore target'
+Assert-UniqueRestoreInstance @($held) $held.InstanceId
 
 $root = 'X:\SimulatedWindows'
-$hardware = $one.InstanceId.Split('\')[0..1] -join '\'
-function Find-FixtureInf($Recorded, $Store, $Content) {
-    $mock = @{Windir=$root; VendorId='10EC'; HardwareId=$hardware
-        PathExists={ param($p) $p -eq "$root\INF\oem42.inf" }; ReadInfText={ param($p) $Content }}
+$hardware = 'PCI\VEN_10EC&DEV_B852'
+$good = @"
+[Version]
+Class=Net
+Provider=Realtek
+[Models]
+%Device%=Install,$hardware
+"@
+function Find-FixtureInf($Recorded, $Store, $Content, $Id=$hardware) {
+    $mock = @{Windir=$root; VendorId='10EC'; HardwareId=$Id
+        PathExists={ param($p) $p -in "$root\INF\oem42.inf","$root\INF\oem55.inf" }
+        ReadInfText={ param($p) $Content }}
     Select-VendorInfPackage -RecordedInfCandidates $Recorded -StoreDrivers $Store @mock
 }
-if ((Find-FixtureInf 'oem42.inf' @() $hardware) -ne "$root\INF\oem42.inf") { throw 'recorded package' }
-if (Find-FixtureInf 'oem42.inf' @() 'winawdl_regproxy') { throw 'proxy package' }
-if (Find-FixtureInf '..\oem42.inf' @() $hardware) { throw 'traversal' }
-if (Find-FixtureInf 'oem42.inf' @() 'PCI\VEN_10EC&DEV_B852') {
-    '::warning::K7 Recorded INF accepted with different hardware. Hardware blocked.'
+$path = "$root\INF\oem42.inf"
+if ((Find-FixtureInf 'oem42.inf' @() $good) -ne $path) { throw 'recorded package' }
+foreach ($wrong in '8852','A85A') {
+    $id = $hardware.Replace('B852',$wrong)
+    if (Find-FixtureInf 'oem42.inf' @() ($good.Replace($hardware,$id)) $id) { throw 'AE package' }
 }
+foreach ($invalid in @('winawdl_regproxy', '', $good.Replace('Net','Display'),
+    $good.Replace('Realtek','Other'), $good.Replace('B852','8852'), $good.Replace('B852','B852F'),
+    $good.Replace('%Device%', ';%Device%'), $good.Replace('[Models]','[Strings]'),
+    $good.Replace('B852','B852&SUBSYS_99887766'))) {
+    if (Find-FixtureInf 'oem42.inf' @() $invalid) { throw "bad recorded package: $invalid" }
+}
+if (Find-FixtureInf '..\oem42.inf' @() $good) { throw 'traversal' }
 $other = [pscustomobject]@{ClassName='Net'; OriginalName='other.inf'; DriverName='oem55.inf'
-    ProviderName='Realtek'; DriverVersion='7000.0.0.1'; InfText='PCI\VEN_10EC&DEV_B852'}
-if (Find-FixtureInf @() @($other) '') { throw 'other device in store' }
-$other.PSObject.Properties.Remove('InfText')
-if (Find-FixtureInf @() @($other) '') {
-    '::warning::K7 Vendor fallback without hardware evidence. Hardware blocked.'
+    ProviderName='Realtek'; DriverVersion='7000.0.0.1'}
+$second = [pscustomobject]@{ClassName='Net'; DriverName='oem42.inf'; OriginalName='native.inf'}
+if (Find-FixtureInf @() @($other) '') { throw 'missing hardware evidence' }
+if (Find-FixtureInf @() @($other,$second) $good) { throw 'ambiguous fallback' }
+if (Find-FixtureInf @('oem42.inf','oem55.inf') @() $good) { throw 'conflicting records' }
+if (Find-FixtureInf 'oem88.inf' @($other) $good) { throw 'missing recorded package' }
+if ((Find-FixtureInf @() @($other) $good) -ne "$root\INF\oem55.inf") { throw 'unique fallback' }
+
+$ok = @{Bound=$true; Reboot=$false}
+$now = @{InstanceId=$held.InstanceId; Status='OK'; Service='rtwlane6'; DriverInfPath='oem42.inf'}
+Assert-RestoreResult $ok $now $held.InstanceId $path
+foreach ($bad in @($null, @{Bound=$true; Reboot=$true}, @{Bound=$false; Reboot=$false})) {
+    Expect-Stop { Assert-RestoreResult $bad $now $held.InstanceId $path } 'Binding failed'
 }
+foreach ($field in $now.Keys) {
+    $bad = $now.Clone()
+    $bad[$field] = ''
+    Expect-Stop { Assert-RestoreResult $ok $bad $held.InstanceId $path } 'Vendor binding'
+}
+$stillProxy = $now.Clone()
+$stillProxy.Service = 'WUDFRd'
+Expect-Stop { Assert-RestoreResult $ok $stillProxy $held.InstanceId $path } 'Vendor binding'
+Expect-Stop { Assert-RestoreResult $ok $now $peer.InstanceId $path } 'Vendor binding'
+Expect-Stop { Assert-RestoreResult $ok $now $held.InstanceId 'oem55.inf' } 'Vendor binding'
 'INF fixture checks complete'
+
+# Inspect production cleanup without executing it or resolving any PnP commands.
+$restore = [Parser]::ParseFile((Join-Path $PSScriptRoot '../../installer/restore.ps1'), [ref]$null, [ref]$null)
+$pnp = @($restore.FindAll({
+    param($node)
+    $node -is [CommandAst] -and $node.GetCommandName() -eq 'pnputil'
+}, $true))
+$deletes = @($pnp | Where-Object { $_.Extent.Text -match '/delete-driver' })
+if ($deletes.Count -ne 1 -or $deletes[0].Extent.Text -ne 'pnputil /delete-driver $package.DriverName' -or
+    @($pnp | Where-Object { $_.Extent.Text -match '/(force|uninstall|remove-device|scan-devices)\b' }).Count) {
+    throw 'unexpected destructive cleanup command'
+}
+'Cleanup command policy passed'

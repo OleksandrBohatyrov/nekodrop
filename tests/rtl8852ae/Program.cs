@@ -23,11 +23,9 @@ foreach (string line in File.ReadLines(args[0]))
     }
     else
     {
-        foreach (var key in new[] { "rtl8852ae", "rtl8922ae" })
-            if (CardCatalog.ManualProfile(id, key) != null) throw new Exception(key);
-        foreach (var key in new[] { "rtl8852be", "rtl8852ce" })
+        foreach (var key in new[] { "rtl8852ae", "rtl8922ae", "rtl8852be", "rtl8852ce" })
             if (CardCatalog.ManualProfile(id, key) != null)
-                Console.WriteLine($"::warning::K5 C# {fields[0]} accepted manual {key}. Hardware blocked.");
+                throw new Exception($"{fields[0]} accepted manual {key}");
     }
     rows++;
 }

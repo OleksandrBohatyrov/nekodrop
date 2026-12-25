@@ -35,6 +35,7 @@ jobs:
         run: |
           ./tests/rtl8852ae/selection.ps1
           ./tests/rtl8852ae/recovery.ps1
+          pwsh -NoProfile -File installer/restore.ps1 -SelfTest
       - name: Rust catalog in isolated test copy
         if: success() || failure()
         run: |
@@ -45,7 +46,7 @@ jobs:
           Get-Content tests/rtl8852ae/catalog.rs -Raw | Add-Content "$src/card_catalog.rs"
           Set-Location $copy
           cargo test --locked -p nekodrop-service --lib card_catalog:: -- --test-threads=1 --nocapture | Tee-Object -Variable report
-          if ($LASTEXITCODE -or @($report -match 'test card_catalog::ax_readiness::').Count -ne 2) {
+          if ($LASTEXITCODE -or @($report -match 'test card_catalog::ax_readiness::').Count -ne 3) {
             throw 'Rust catalog checks incomplete'
           }
       - name: C# catalog without service startup

@@ -4,7 +4,7 @@
 # itself, so it also works when nekodrop's own files are broken or deleted.
 #   1. stops nekodrop and turns its service off (it would take the card again)
 #   2. binds the card vendor's driver again (the package Windows used before)
-#   3. removes nekodrop's driver packages from the driver store
+#   3. removes unused nekodrop driver packages from the driver store
 #   4. adds back saved Wi-Fi networks Windows lost (from nekodrop's backup)
 #   5. turns the "nekodrop" TAP adapter off and makes sure WLAN AutoConfig runs
 # To use nekodrop again, reinstall its driver package, then enable and start the
@@ -141,32 +141,50 @@ function Test-DeviceBoundToNekodrop($Device, [string[]]$NekodropPublishedInfs) {
   return ($isOurInf -or $isOurProvider)
 }
 
-# Picks the Wi-Fi card to restore (PCI or USB):
-#   1. any present device currently bound to nekodrop's proxy, kernel driver or
-#      WinUSB (WUDFRd / nekodrop-wlan / WinUSB AND our published INF or provider,
-#      never unrelated UMDF/WinUSB devices such as sensors or HID);
-#   2. else any of the supported Intel PCI IDs;
-#   3. else any other known catalog PCI ID (such as Realtek 10EC:C852);
-#   4. else a known USB adapter (TP-Link 2357:0150).
+# Null allows cleanup. Throw on conflicts so the caller cannot treat them as absence.
 function Resolve-RestoreTargetDevice($Devices, [string[]]$NekodropPublishedInfs = @()) {
-  $pciDevs = @($Devices | Where-Object { $_ -and (Get-PciVendorDevice $_.InstanceId) })
-  $usbDevs = @($Devices | Where-Object { $_ -and (Get-UsbVendorDevice $_.InstanceId) })
-  foreach ($d in @($pciDevs + $usbDevs)) {
-    if (Test-DeviceBoundToNekodrop $d $NekodropPublishedInfs) { return $d }
+  $cards = @($Devices | Where-Object { $_ -and (Get-BusVendorDevice $_.InstanceId) })
+  $held = @($cards | Where-Object { Test-DeviceBoundToNekodrop $_ $NekodropPublishedInfs })
+  if ($held.Count -gt 1) { throw 'Multiple proxy devices. No automatic restore.' }
+  if ($held.Count -eq 1) {
+    $id = Get-BusVendorDevice $held[0].InstanceId
+    if ($id.Key -in '10EC:8852','10EC:A85A') { throw 'Unsupported RTL8852AE proxy. No automatic restore.' }
+    Assert-UniqueRestoreInstance $cards $held[0].InstanceId
+    return $held[0]
   }
-  foreach ($d in $pciDevs) {
-    $pci = Get-PciVendorDevice $d.InstanceId
-    if ($pci.VendorId -eq '8086' -and ($SupportedIntelIds -contains $pci.DeviceId)) { return $d }
-  }
-  foreach ($d in $pciDevs) {
-    $pci = Get-PciVendorDevice $d.InstanceId
-    if ($KnownCatalogIds -contains $pci.Key) { return $d }
-  }
-  foreach ($d in $usbDevs) {
-    $usb = Get-UsbVendorDevice $d.InstanceId
-    if ($KnownUsbCatalogIds -contains $usb.Key) { return $d }
-  }
+  # A native card can own a WLAN backup, but must never trigger forced binding.
+  $native = @($cards | Where-Object {
+    $key = (Get-BusVendorDevice $_.InstanceId).Key
+    $KnownCatalogIds -contains $key -or $KnownUsbCatalogIds -contains $key
+  })
+  if ($native.Count -gt 1) { throw 'Ambiguous native recovery target.' }
+  if ($native.Count -eq 1) { return $native[0] }
   return $null
+}
+
+# The existing Windows operation targets a hardware ID, not just one instance.
+function Assert-UniqueRestoreInstance($Devices, [string]$Expected) {
+  $id = Get-BusVendorDevice $Expected
+  if (!$id -or $Expected.Split('\').Count -ne 3 -or $Expected.EndsWith('\')) { throw 'Incomplete restore identity.' }
+  $same = @($Devices | Where-Object {
+    $info = Get-BusVendorDevice $_.InstanceId
+    $info -and $info.HardwareId -eq $id.HardwareId
+  })
+  if ($same.Count -ne 1 -or $same[0].InstanceId -ne $Expected) {
+    throw 'Restore target missing, replaced or duplicated.'
+  }
+}
+
+function Assert-RestoreResult($Result, $Current, [string]$ExpectedId, [string]$SelectedPath) {
+  if (!$Result -or $Result.Bound -isnot [bool] -or !$Result.Bound -or
+      $Result.Reboot -isnot [bool] -or $Result.Reboot) {
+    throw 'Binding failed, timed out or requires reboot. Keeping recovery packages.'
+  }
+  if (!$Current -or $Current.InstanceId -ne $ExpectedId -or $Current.Status -ne 'OK' -or
+      !$Current.Service -or $Current.Service -in $ProxyServices -or
+      !$Current.DriverInfPath -or [IO.Path]::GetFileName($Current.DriverInfPath) -ne [IO.Path]::GetFileName($SelectedPath)) {
+    throw 'Vendor binding not verified. Keeping recovery packages.'
+  }
 }
 
 function Test-TrustedInfPath([string]$CandidatePath, [string]$Windir) {
@@ -252,11 +270,28 @@ function Get-DriverStore([string]$Windir = $env:windir) {
   return @($out)
 }
 
-# Picks the vendor INF to bind back:
-#   1. recorded path (vendor-inf.txt, then service.json's VendorInf), provided
-#      it is under %windir%\INF, exists, and is not nekodrop's own INF (#12);
-#   2. else the newest Net package in the driver store matching this PCI
-#      vendor's provider patterns (never nekodrop's own INF or provider).
+# Conservative filter for literal INF model rows. Never count comments, strings,
+# arbitrary substrings or a different subsystem as evidence of a match.
+function Test-RestoreInf($Text, $Profile, [string[]]$AllowedIds) {
+  if (!$Text -or (Test-NekodropInfContent $Text)) { return $false }
+  $meta = ConvertFrom-InfText $Text 'candidate.inf'
+  if (!$meta -or $meta.ClassName -ne 'Net' -or !$Profile.Known) { return $false }
+  $providers = @($Profile.ProviderPatterns | Where-Object {
+    $meta.ProviderName -match ('(?i)\b' + [regex]::Escape($_) + '\b')
+  })
+  if (!$providers.Count) { return $false }
+  $section = ''
+  foreach ($line in ($Text -split '\r?\n')) {
+    $row = ($line -replace ';.*$', '').Trim()
+    if ($row -match '^\[([^\]]+)\]$') { $section = $Matches[1]; continue }
+    if (!$section -or $section -match '^(Strings|Version)(\.|$)') { continue }
+    if ($row -match '^[^=]+=\s*[^,]+,\s*"?([^",\s]+)"?\s*(?:,|$)' -and
+        $AllowedIds -contains $Matches[1]) { return $true }
+  }
+  return $false
+}
+
+# Production always supplies HardwareId. The vendor-only query is diagnostic.
 function Select-VendorInfPackage(
   $RecordedInfCandidates,
   $StoreDrivers,
@@ -264,7 +299,8 @@ function Select-VendorInfPackage(
   [string]$Windir = $env:windir,
   [scriptblock]$PathExists = $null,
   [scriptblock]$ReadInfText = $null,
-  [string]$HardwareId = ''
+  [string]$HardwareId = '',
+  [string[]]$DeviceIds = @()
 ) {
   if (-not $PathExists) {
     $PathExists = {
@@ -280,6 +316,35 @@ function Select-VendorInfPackage(
   }
   $nekodropInfs = @(Get-NekodropPublishedInfs $StoreDrivers)
   $winRoot = if ($Windir) { ($Windir.Trim() -replace '/', '\').TrimEnd('\') } else { '' }
+  if ($HardwareId) {
+    $id = Get-BusVendorDevice $HardwareId
+    if (!$id -or $id.HardwareId -ne $HardwareId -or $id.VendorId -ne $VendorId -or
+        $id.Key -in '10EC:8852','10EC:A85A' -or !$winRoot) { return $null }
+    $profile = Get-VendorProfile $VendorId
+    $allowed = @($HardwareId) + @($DeviceIds | Where-Object {
+      $_ -and $_.StartsWith("$HardwareId&", [StringComparison]::OrdinalIgnoreCase)
+    })
+    $paths = @($RecordedInfCandidates | Where-Object { $_ } | ForEach-Object {
+      $name = "$_".Trim()
+      if ($name -match '^oem\d+\.inf$') { "$winRoot\INF\$name" } else { $name }
+    } | Sort-Object -Unique)
+    if ($paths.Count -gt 1) { return $null }
+    # Do not silently substitute another package for a bad recording.
+    if (!$paths.Count) {
+      $paths = @($StoreDrivers | Where-Object {
+        $_ -and $_.ClassName -eq 'Net' -and $_.DriverName -match '^oem\d+\.inf$'
+      } | ForEach-Object { "$winRoot\INF\$($_.DriverName)" } | Sort-Object -Unique)
+    }
+    $valid = @(foreach ($path in $paths) {
+      if (!(Test-TrustedInfPath $path $Windir)) { continue }
+      $leaf = [IO.Path]::GetFileName($path)
+      if ($leaf -notmatch '^oem\d+\.inf$' -or $nekodropInfs -contains $leaf) { continue }
+      if (!(& $PathExists $path)) { continue }
+      if (Test-RestoreInf (& $ReadInfText $path) $profile $allowed) { $path }
+    })
+    if ($valid.Count -eq 1) { return $valid[0] }
+    return $null
+  }
   foreach ($cand in @($RecordedInfCandidates | Where-Object { $_ })) {
     $path = "$cand".Trim()
     if (-not $path) { continue }
@@ -307,10 +372,6 @@ function Select-VendorInfPackage(
     $prov = "$($_.ProviderName)".Trim()
     if (($ProxyInfNames -contains $orig) -or ($nekodropInfs -contains $pub)) { return $false }
     if ($prov -eq $ProxyProvider) { return $false }
-    # Read from the INF itself (Windows 10): it must name this card, so a
-    # vendor package for another chip is never bound.
-    if ($HardwareId -and $_.PSObject.Properties['InfText'] -and
-        "$($_.InfText)" -notmatch ('(?i)' + [regex]::Escape($HardwareId) + '(?![0-9a-f])')) { return $false }
     return ($prov -match $pattern)
   }) | Sort-Object { Parse-DriverVersion $_.DriverVersion } -Descending | Select-Object -First 1
   if ($pkg -and $pkg.DriverName -and $winRoot) {
@@ -476,7 +537,8 @@ if ($SelfTest) {
   if ($ours.OriginalName -ne 'winawdl_regproxy.inf' -or $ours.ProviderName -ne 'winairdrop project') { $fail += 'our proxy INF not recognized from its text' }
   $infStore = @($mtk, $mt02, $ours)
   if (@(Get-NekodropPublishedInfs $infStore) -join ',' -ne 'oem88.inf') { $fail += 'our published proxy INF not found in an INF-file store' }
-  $pick = Select-VendorInfPackage @() $infStore '14C3' 'C:\Windows' { param($p) $false } { param($p) '' } -HardwareId 'PCI\VEN_14C3&DEV_7922'
+  $readMtk = { param($p) if ($p -like '*oem12.inf') { $mtk.InfText } else { $mt02.InfText } }
+  $pick = Select-VendorInfPackage @() $infStore '14C3' 'C:\Windows' { param($p) $true } $readMtk -HardwareId 'PCI\VEN_14C3&DEV_7922' -DeviceIds 'PCI\VEN_14C3&DEV_7922&SUBSYS_59111A3B'
   if ($pick -ne 'C:\Windows\INF\oem12.inf') { $fail += "MT7922 package from INF files not picked (a newer MT7902 one must not win): got '$pick'" }
   if ($null -ne (Select-VendorInfPackage @() @($mt02, $ours) '14C3' 'C:\Windows' { param($p) $false } { param($p) '' } -HardwareId 'PCI\VEN_14C3&DEV_7922')) { $fail += 'a package for another chip was picked' }
 
@@ -507,7 +569,8 @@ if ($SelfTest) {
     (Drv 'oem43.inf' 'netrtwlanu.inf' 'TP-Link' 'Net' '06/01/2024 10.0.0.1'),
     (Drv 'oem44.inf' 'nekodrop_winusb.inf' 'winairdrop project' 'USBDevice' '03/01/2026 0.1.0.1')
   )
-  $usbPkg = Select-VendorInfPackage @() $usbVendorStore '2357' 'C:\Windows' { param($p) $false } { param($p) '' } -HardwareId 'USB\VID_2357&PID_0150'
+  $usbText = "[Version]`nClass=Net`nProvider=TP-Link`n[Models]`n%D%=I,USB\VID_2357&PID_0150"
+  $usbPkg = Select-VendorInfPackage @() $usbVendorStore '2357' 'C:\Windows' { param($p) $true } { param($p) $usbText } -HardwareId 'USB\VID_2357&PID_0150'
   if ($usbPkg -ne 'C:\Windows\INF\oem43.inf') { $fail += "TP-Link USB vendor fallback picked '$usbPkg', want oem43.inf" }
   $usbRealtekStore = @((Drv 'oem45.inf' 'netrtwlanu.inf' 'Realtek Semiconductor Corp.' 'Net' '06/01/2024 10.0.0.2'))
   $usbRtlPkg = Select-VendorInfPackage @() $usbRealtekStore '2357' 'C:\Windows' { param($p) $false } { param($p) '' }
@@ -562,7 +625,7 @@ Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
 $storeDrivers = @(Get-DriverStore)
 $nekodropInfs = @(Get-NekodropPublishedInfs $storeDrivers)
 
-$presentCards = @(Get-PnpDevice -PresentOnly | Where-Object { $_ -and (Get-BusVendorDevice $_.InstanceId) })
+$presentCards = @(Get-PnpDevice -PresentOnly -ErrorAction Stop | Where-Object { $_ -and (Get-BusVendorDevice $_.InstanceId) })
 $cardCandidates = foreach ($p in $presentCards) {
   $busInfo = Get-BusVendorDevice $p.InstanceId
   $svcName = "$($p.Service)".Trim()
@@ -582,37 +645,47 @@ $cardCandidates = foreach ($p in $presentCards) {
     DriverProvider = $(if ($propProv) { "$propProv" } else { '' })
   }
 }
-# Step 3 runs with or without a card: a card already back on its vendor driver
-# (or taken out) still left nekodrop's packages in the driver store (#72).
+# Never force removal from a device that may still be using the package.
 $removePackages = {
-  '3. Removing nekodrop''s driver packages'
-  try {
-    @(Get-DriverStore) |
-      Where-Object { [IO.Path]::GetFileName("$($_.OriginalName)".Trim()) -in $ProxyInfNames } |
-      ForEach-Object { pnputil /delete-driver $_.DriverName /uninstall /force | Out-Null; "   removed $($_.OriginalName) ($($_.DriverName))" }
-  } catch { }
+  '3. Removing unused nekodrop driver packages'
+  foreach ($package in @(Get-DriverStore)) {
+    if ([IO.Path]::GetFileName("$($package.OriginalName)".Trim()) -notin $ProxyInfNames) { continue }
+    if ($package.DriverName -notmatch '^oem\d+\.inf$') { throw 'Invalid published proxy name.' }
+    pnputil /delete-driver $package.DriverName | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Could not safely remove $($package.DriverName)." }
+    "   removed $($package.DriverName)"
+  }
 }
 $dev = Resolve-RestoreTargetDevice $cardCandidates $nekodropInfs
 if (-not $dev) {
   '   no Wi-Fi card nekodrop knows or holds is present; nothing to give back'
   & $removePackages
+} elseif (!(Test-DeviceBoundToNekodrop $dev $nekodropInfs)) {
+  if (!$dev.Service -or $dev.Service -in $ProxyServices -or $dev.Status -ne 'OK') {
+    throw 'Unknown current binding. Keeping recovery packages.'
+  }
+  '   native driver already active, skipping rebind'
+  & $removePackages
 } else {
   $busInfo = Get-BusVendorDevice $dev.InstanceId
   $profile = Get-VendorProfile $busInfo.VendorId
   "   card: $($dev.InstanceId), now $($dev.FriendlyName) ($($dev.Status))"
-  # Vendor package: the one nekodrop recorded before taking the card (validated
-  # so a poisoned proxy INF is never reused), else the newest matching Net
-  # package in the driver store for this card's vendor.
+  # Never replace conflicting or invalid recordings by a vendor-wide guess.
   $recorded = @()
   foreach ($f in (Join-Path $state 'vendor-inf.txt'), (Join-Path $state 'service.json')) {
     if (-not (Test-Path -LiteralPath $f)) { continue }
-    $text = Get-Content -LiteralPath $f -Raw -ErrorAction SilentlyContinue
-    if ($f -like '*.json') { try { $text = ($text | ConvertFrom-Json).VendorInf } catch { $text = $null } }
+    $text = Get-Content -LiteralPath $f -Raw -ErrorAction Stop
+    if ($f -like '*.json') { $text = ($text | ConvertFrom-Json -ErrorAction Stop).VendorInf }
     if ($text) { $recorded += $text.Trim() }
   }
-  $vendor = Select-VendorInfPackage $recorded $storeDrivers $busInfo.VendorId $env:windir -HardwareId $busInfo.HardwareId
-  $bound = $false
+  $deviceIds = (Get-PnpDeviceProperty -InstanceId $dev.InstanceId -KeyName DEVPKEY_Device_HardwareIds -ErrorAction Stop).Data
+  if (!$deviceIds) { throw 'Missing hardware IDs.' }
+  $vendor = Select-VendorInfPackage $recorded $storeDrivers $busInfo.VendorId $env:windir -HardwareId $busInfo.HardwareId -DeviceIds $deviceIds
+  $result = $null
   if ($vendor) {
+    Assert-UniqueRestoreInstance @(Get-PnpDevice -PresentOnly -ErrorAction Stop) $dev.InstanceId
+    $currentInf = (Get-PnpDeviceProperty -InstanceId $dev.InstanceId -KeyName DEVPKEY_Device_DriverInfPath -ErrorAction Stop).Data
+    if (!$currentInf -or $currentInf -ne $dev.DriverInfPath) { throw 'Proxy binding changed.' }
     "   binding $vendor"
     $hwid = $busInfo.HardwareId
     # INSTALLFLAG_FORCE: the vendor's INF ranks higher anyway, but the proxy is bound now.
@@ -623,27 +696,27 @@ if (-not $dev) {
 public static extern bool UpdateDriverForPlugAndPlayDevicesW(System.IntPtr hwnd, string hardwareId, string infPath, uint flags, out bool reboot);
 '@
       $r = $false
-      [NekoRestore.NewDev]::UpdateDriverForPlugAndPlayDevicesW([IntPtr]::Zero, $h, $v, 1, [ref]$r)
+      $ok = [NekoRestore.NewDev]::UpdateDriverForPlugAndPlayDevicesW([IntPtr]::Zero, $h, $v, 1, [ref]$r)
+      [pscustomobject]@{ Bound=$ok; Reboot=$r }
     } -ArgumentList $hwid, $vendor
     # The call has been seen to block for minutes: wait at most 90 s, then check.
-    if (Wait-Job $job -Timeout 90) { $bound = [bool](Receive-Job $job | Select-Object -Last 1) }
+    if (Wait-Job $job -Timeout 90) { $result = Receive-Job $job -ErrorAction Stop }
     Remove-Job $job -Force -ErrorAction SilentlyContinue
   } else {
-    "   $($profile.Name)'s driver package was not found in the driver store"
+    throw "No unambiguous matching $($profile.Name) package. Keeping recovery packages."
   }
 
+  $fresh = @(Get-PnpDevice -PresentOnly -ErrorAction Stop)
+  Assert-UniqueRestoreInstance $fresh $dev.InstanceId
+  $now = $fresh | Where-Object { $_.InstanceId -eq $dev.InstanceId }
+  $current = @{
+    InstanceId = $now.InstanceId
+    Status = $now.Status
+    Service = (Get-PnpDeviceProperty -InstanceId $dev.InstanceId -KeyName DEVPKEY_Device_Service -ErrorAction Stop).Data
+    DriverInfPath = (Get-PnpDeviceProperty -InstanceId $dev.InstanceId -KeyName DEVPKEY_Device_DriverInfPath -ErrorAction Stop).Data
+  }
+  Assert-RestoreResult $result $current $dev.InstanceId $vendor
   & $removePackages
-
-  # If the bind did not take, let Plug and Play choose again: with nekodrop's
-  # packages gone, the vendor's is the best match left.
-  $now = Get-PnpDevice -InstanceId $dev.InstanceId -ErrorAction SilentlyContinue
-  $service = (Get-PnpDeviceProperty -InstanceId $dev.InstanceId -KeyName DEVPKEY_Device_Service -ErrorAction SilentlyContinue).Data
-  if (-not $bound -or $service -in $ProxyServices) {
-    '   re-detecting the card'
-    pnputil /remove-device $dev.InstanceId | Out-Null
-    pnputil /scan-devices | Out-Null
-    Start-Sleep 5
-  }
 }
 
 '4. Saved Wi-Fi networks'
@@ -698,11 +771,7 @@ Start-Service WlanSvc -ErrorAction SilentlyContinue
 $after = if ($dev) {
   Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -eq $dev.InstanceId } | Select-Object -First 1
 }
-if (-not $after -and $dev) {
-  $after = Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object {
-    $busInfo -and (Get-BusVendorDevice $_.InstanceId) -and (Get-BusVendorDevice $_.InstanceId).Key -eq $busInfo.Key
-  } | Select-Object -First 1
-}
+if (-not $after -and $dev) { throw 'Original device missing after restore.' }
 if ($after) {
   $afterBus = Get-BusVendorDevice $after.InstanceId
   $afterProfile = Get-VendorProfile $(if ($afterBus) { $afterBus.VendorId } else { '' })
@@ -715,7 +784,8 @@ if ($after) {
       "The card is still not on $($afterProfile.Name)'s driver. Restart the PC; if Wi-Fi is still missing, install $($afterProfile.Name)'s Wi-Fi driver from $($afterProfile.DownloadHint)."
     }
   } else {
-    'Done: Windows Wi-Fi is back. A restart is not needed, but does no harm.'
+    if (!$service -or $after.Status -ne 'OK') { throw 'Device status not confirmed.' }
+    'Vendor driver present. Verify network connectivity separately.'
   }
 }
 if ($Uninstall) {

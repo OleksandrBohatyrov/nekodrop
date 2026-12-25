@@ -349,12 +349,15 @@ public static class CardCatalog
     /// <summary>The profile of a card the service takes, or null (unknown, Ethernet, or listed but not active).</summary>
     public static AdapterProfile? MatchActive(string instanceId) => Classify(instanceId) is { Active: true } p ? p : null;
 
+    private static bool UnsupportedAx(string bus, string vendor, string device) =>
+        bus == PciBus && vendor == "10EC" && device is "8852" or "A85A";
+
     /// <summary>Any listed profile (built-in or NPP-Radio v1 plugin), active or not.</summary>
     public static AdapterProfile? Classify(string instanceId)
     {
         if (TryParseBusId(instanceId, out var bus, out var vendor, out var device))
         {
-            if (IsRtl8821NonWlanFunction(instanceId)) return null;
+            if (UnsupportedAx(bus, vendor, device) || IsRtl8821NonWlanFunction(instanceId)) return null;
             if (MatchesPrefixId(instanceId, Ax201SofHrId)) return Ax201SofHr;
             if (MatchesPrefixId(instanceId, Ax201SofHr7A70Id)) return Ax201SofHr7A70;
             if (Ax211BzId.IsMatch(instanceId)) return Ax211Bz;
@@ -463,6 +466,7 @@ public static class CardCatalog
     public static AdapterProfile? ManualProfile(string instanceOrHardwareId, string modelKey)
     {
         if (!TryParseBusId(instanceOrHardwareId, out var bus, out var v, out var d)) return null;
+        if (UnsupportedAx(bus, v, d)) return null;
         var m = ManualModels.FirstOrDefault(x => x.Key == modelKey);
         if (m is null || m.Bus != bus || m.VendorId != v || (m.Key == "mt7925" && d is not ("7925" or "0717"))) return null;
         if (m.Key == "mt7927" && d is not ("7927" or "6639" or "0738")) return null;

@@ -5,7 +5,7 @@
 
 use crate::config::NetMode;
 use nekodrop_contracts::radio_manifest::{
-    RadioBus, RadioDriverKind, RadioPluginManifest, RadioProtocolKind,
+    RadioBus, RadioDriverKind, RadioHardwareId, RadioPluginManifest, RadioProtocolKind,
 };
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -204,6 +204,7 @@ impl AdapterCapabilities {
 /// Optional launch metadata carried by profiles loaded from external `NPP-Radio v1` plugins.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginLaunchMeta {
+    pub hardware: RadioHardwareId,
     pub exe: String,
     pub exe_path: Option<String>,
     pub args: Vec<String>,
@@ -836,6 +837,7 @@ pub fn profiles_from_radio_plugin(manifest: &RadioPluginManifest) -> Vec<Adapter
                 vendor_provider_patterns: vec![vendor_name.clone()],
                 plugin_id: Some(manifest.id.clone()),
                 plugin_launch: Some(PluginLaunchMeta {
+                    hardware: hw.clone(),
                     exe: manifest.entry.exe.clone(),
                     exe_path: None,
                     args: manifest.entry.args.clone(),
@@ -844,6 +846,11 @@ pub fn profiles_from_radio_plugin(manifest: &RadioPluginManifest) -> Vec<Adapter
             }
         })
         .collect()
+}
+
+// Neither PCI ID is supported by a production backend, including manual overrides.
+fn unsupported_ax(bus: RadioBus, vendor: &str, device: &str) -> bool {
+    bus == RadioBus::Pci && vendor == "10EC" && matches!(device, "8852" | "A85A")
 }
 
 /// Classifies a PnP instance/hardware ID against built-in rules and subsystem gates.
@@ -857,7 +864,7 @@ pub fn classify_instance_id_with_plugins(
     plugin_profiles: &[AdapterProfile],
 ) -> Option<AdapterProfile> {
     if let Some((bus, vendor, device)) = parse_pnp_id(instance_id) {
-        if is_rtl8821_non_wlan_function(instance_id) {
+        if unsupported_ax(bus, &vendor, &device) || is_rtl8821_non_wlan_function(instance_id) {
             return None;
         }
         if matches_prefix_id(instance_id, AX201_SOF_HR_ID) {
@@ -896,13 +903,7 @@ pub fn classify_instance_id_with_plugins(
         {
             return Some(builtin);
         }
-        if let Some(plugin) = plugin_profiles.iter().find(|p| {
-            p.bus == bus
-                && p.vendor_id.eq_ignore_ascii_case(&vendor)
-                && p.device_id.eq_ignore_ascii_case(&device)
-        }) {
-            return Some(plugin.clone());
-        }
+        return match_profile(plugin_profiles, instance_id).cloned();
     }
     None
 }
@@ -920,11 +921,33 @@ pub fn match_profile<'a>(
     instance_id: &str,
 ) -> Option<&'a AdapterProfile> {
     let (bus, vid, pid) = parse_pnp_id(instance_id)?;
+    if unsupported_ax(bus, &vid, &pid) || is_rtl8821_non_wlan_function(instance_id) {
+        return None;
+    }
+    // Only the hardware portion may supply constraints, never the instance suffix.
+    let hardware = instance_id.split('\\').nth(1)?.to_ascii_uppercase();
+    let mut subsys = None;
+    let mut rev = None;
+    for field in hardware.split('&').skip(2) {
+        if let Some(value) = field.strip_prefix("SUBSYS_") {
+            if value.len() != 8 || !value.bytes().all(|b| b.is_ascii_hexdigit()) || subsys.replace(value).is_some() {
+                return None;
+            }
+        } else if let Some(value) = field.strip_prefix("REV_") {
+            if value.len() != 2 || !value.bytes().all(|b| b.is_ascii_hexdigit()) || rev.replace(value).is_some() {
+                return None;
+            }
+        }
+    }
     profiles.iter().find(|p| {
         p.active
             && p.bus == bus
             && p.vendor_id.eq_ignore_ascii_case(&vid)
             && p.device_id.eq_ignore_ascii_case(&pid)
+            && match &p.plugin_launch {
+                Some(meta) => meta.hardware.matches(bus, &vid, &pid, subsys, rev),
+                None => p.chip != ChipKind::Plugin,
+            }
     })
 }
 
@@ -1097,6 +1120,9 @@ pub fn manual_models() -> Vec<ManualModel> {
 /// unknown or the card's bus, vendor, or device ID is incompatible with the model.
 pub fn manual_profile(instance_or_hw_id: &str, model_key: &str) -> Option<AdapterProfile> {
     let (bus, v, d) = parse_pnp_id(instance_or_hw_id)?;
+    if unsupported_ax(bus, &v, &d) {
+        return None;
+    }
     let m = manual_models().into_iter().find(|x| x.key == model_key)?;
     if m.bus != bus || m.vendor_id != v {
         return None;

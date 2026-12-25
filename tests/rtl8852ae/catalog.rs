@@ -24,13 +24,8 @@ mod ax_readiness {
                 };
                 assert_eq!(manual_profile(id, key).unwrap().device_id, device);
             } else {
-                for key in ["rtl8852ae", "rtl8922ae"] {
+                for key in ["rtl8852ae", "rtl8922ae", "rtl8852be", "rtl8852ce"] {
                     assert!(manual_profile(id, key).is_none(), "{name} {key}");
-                }
-                for key in ["rtl8852be", "rtl8852ce"] {
-                    if manual_profile(id, key).is_some() {
-                        println!("::warning::K5 Rust {name} accepted manual {key}. Hardware blocked.");
-                    }
                 }
             }
         }
@@ -56,9 +51,31 @@ mod ax_readiness {
             let matched = match_profile(&profiles, id).is_some();
             assert_eq!(matched, classify_instance_id_with_plugins(id, &profiles).is_some());
             assert!(match_profile(&profiles, r"PCI\VEN_10EC&DEV_B852").is_none());
-            if matched {
-                println!("::warning::K5 Rust accepted {label} plugin profile. Hardware blocked.");
-            }
+            assert!(!matched, "accepted {label} plugin for AE");
+            let alias = RadioPluginManifest::parse(&json.replace("8852", "A85A")).unwrap();
+            let alias_profiles = profiles_from_radio_plugin(&alias);
+            assert!(match_profile(&alias_profiles, &id.replace("8852", "A85A")).is_none());
+        }
+    }
+
+    #[test]
+    fn constraints_survive_conversion_on_unreserved_id() {
+        let manifest = RadioPluginManifest::parse(r#"{"api":1,"id":"com.example.radio",
+          "name":"Fixture","version":"1.0","entry":{"exe":"fixture.exe"},
+          "hardware":[{"vid":"1234","pid":"5678","subsys":"AABB1122","rev":"0A"}]}"#).unwrap();
+        let profiles = profiles_from_radio_plugin(&manifest);
+        for (suffix, ok) in [
+            (r"&subsys_aabb1122&rev_0a\SIM", true),
+            (r"&SUBSYS_AABB1122\SIM", false),
+            (r"&SUBSYS_AABB1122&REV_0B\SIM", false),
+            (r"&SUBSYS_AABB1123&REV_0A\SIM", false),
+            (r"&SUBSYS_AABB1122&REV_0A&REV_0A\SIM", false),
+            (r"&SUBSYS_AABB1122&REV_0A \SIM", false),
+            (r"\SIM&SUBSYS_AABB1122&REV_0A", false),
+        ] {
+            let id = format!(r"PCI\VEN_1234&DEV_5678{suffix}");
+            assert_eq!(match_profile(&profiles, &id).is_some(), ok, "{id}");
+            assert_eq!(classify_instance_id_with_plugins(&id, &profiles).is_some(), ok);
         }
     }
 }
