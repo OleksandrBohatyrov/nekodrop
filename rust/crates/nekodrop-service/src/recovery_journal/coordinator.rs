@@ -4,6 +4,8 @@
 use super::*;
 use std::path::PathBuf;
 use std::sync::Mutex;
+mod lifecycle;
+use lifecycle::Registry;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Decision {
@@ -25,18 +27,22 @@ impl Startup {
     }
 }
 
+#[derive(Clone)]
 struct Coordinator {
     journal: PathBuf,
     checkpoint: PathBuf,
+    trusted: PathBuf,
 }
 
 impl Coordinator {
     // Separate from the journal handle so discovery cannot observe a half-created pair.
     fn lock(&self) -> Result<File> {
-        if self.journal == self.checkpoint {
+        if self.journal == self.checkpoint || self.trusted == self.journal
+            || self.trusted == self.checkpoint
+        {
             return Err(Error::Blocked);
         }
-        for dir in [&self.journal, &self.checkpoint] {
+        for dir in [&self.journal, &self.checkpoint, &self.trusted] {
             crate::storage::check(dir)?;
             if !dir.is_dir() {
                 return Err(Error::Blocked);
@@ -79,6 +85,8 @@ impl Coordinator {
 
     fn register(&self, session: Session, proxy: Package, native: &Inventory) -> Result<()> {
         let mut owner = self.lock()?;
+        let mut registry = Registry::load(self)?;
+        registry.allow_new(session.id)?;
         if owner.metadata()?.len() != 0 || self.present()? != (false, false) {
             return Err(Error::Blocked);
         }
@@ -88,7 +96,8 @@ impl Coordinator {
         if saved != read(&mut open(&self.journal, false)?)? {
             return Err(Error::Blocked);
         }
-        Self::pin(&mut owner, &saved)
+        Self::pin(&mut owner, &saved)?;
+        registry.track(&saved)
     }
 
     fn present(&self) -> Result<(bool, bool)> {
@@ -102,8 +111,15 @@ impl Coordinator {
 
     fn coordinate(&self, backend: &mut impl RecoveryBackend) -> Result<Decision> {
         let mut owner = self.lock()?;
+        let mut registry = Registry::load(self)?;
+        if registry.sealing() {
+            self.finish(&mut owner, &mut registry, backend)?;
+            return Ok(Decision::Restored);
+        }
         match self.present()? {
-            (false, false) if owner.metadata()?.len() == 0 => return Ok(Decision::Clear),
+            (false, false) if registry.idle() && owner.metadata()?.len() == 0 => {
+                return Ok(Decision::Clear);
+            }
             (true, true) => {}
             _ => return Err(Error::Blocked),
         }
@@ -113,6 +129,7 @@ impl Coordinator {
         for pass in 0..2 {
             let mut witness = read(&mut checkpoint)?;
             let record = read(&mut journal)?;
+            registry.require_active(&record)?;
             Self::validate_pin(&mut owner, &witness)?;
             if witness != record || (pass == 1 && record.phase != Phase::Checking) {
                 return Err(Error::Blocked);
@@ -121,7 +138,8 @@ impl Coordinator {
                 // A crash between the two syncs leaves a detectable disagreement.
                 advance(&mut checkpoint, &mut witness, next)?;
                 advance(&mut journal, r, next)?;
-                Self::pin(&mut owner, r)
+                Self::pin(&mut owner, r)?;
+                registry.track(r)
             })?;
             match outcome {
                 Outcome::Verified => return Ok(Decision::Restored),

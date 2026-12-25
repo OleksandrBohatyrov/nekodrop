@@ -9,6 +9,8 @@ use std::sync::Arc;
 use std::time::Instant;
 use tempfile::{tempdir, TempDir};
 
+mod finalization;
+
 struct Site {
     _root: TempDir,
     owner: Coordinator,
@@ -19,9 +21,13 @@ impl Site {
         let root = tempdir().unwrap();
         let journal = root.path().join("journal");
         let checkpoint = root.path().join("checkpoint");
+        let trusted = root.path().join("trusted");
         fs::create_dir(&journal).unwrap();
         fs::create_dir(&checkpoint).unwrap();
-        Self { _root: root, owner: Coordinator { journal, checkpoint } }
+        fs::create_dir(&trusted).unwrap();
+        let owner = Coordinator { journal, checkpoint, trusted };
+        Registry::provision(&owner).unwrap();
+        Self { _root: root, owner }
     }
 
     fn saved() -> Self {
@@ -41,6 +47,7 @@ impl Site {
 
 #[derive(Default)]
 struct Sim {
+    expected: Option<Session>,
     calls: usize,
     reads: usize,
     native: bool,
@@ -68,7 +75,7 @@ impl RecoveryBackend for Backend {
     }
 
     fn restore_once(&mut self, snapshot: &Snapshot, bytes: &[u8]) -> Receipt {
-        assert_eq!(snapshot.session, session());
+        assert_eq!(snapshot.session, self.0.lock().unwrap().expected.clone().unwrap_or_else(session));
         assert_eq!(snapshot.native, vendor());
         assert_eq!(bytes, b"synthetic OEM package");
         let mut sim = self.0.lock().unwrap();
@@ -87,10 +94,7 @@ impl RecoveryBackend for Backend {
 }
 
 fn startup(owner: &Coordinator, backend: &Backend) -> Startup {
-    Coordinator {
-        journal: owner.journal.clone(),
-        checkpoint: owner.checkpoint.clone(),
-    }.startup(backend.clone())
+    owner.clone().startup(backend.clone())
 }
 
 // Real Supervisor commands and watchdog, no WindowsHardwareBackend.
@@ -282,7 +286,11 @@ fn reboot_or_unknown_waits_for_new_boot_and_exact_proof() {
 fn process_exit_inside_supervisor_boot_never_replays() {
     const CHILD: &str = "NEKODROP_OFFLINE_SUPERVISOR_CHILD";
     if std::env::var_os(CHILD).is_some() {
-        let owner = Coordinator { journal: "journal".into(), checkpoint: "checkpoint".into() };
+        let owner = Coordinator {
+            journal: "journal".into(),
+            checkpoint: "checkpoint".into(),
+            trusted: "trusted".into(),
+        };
         let backend = Backend::default();
         backend.0.lock().unwrap().crash_marker = Some("sent".into());
         let (s, _) = offline_supervisor(startup(&owner, &backend));
