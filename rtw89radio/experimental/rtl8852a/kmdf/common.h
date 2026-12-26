@@ -17,7 +17,7 @@ typedef struct AxMapping {
 } AxMapping;
 
 typedef enum AxBufferState {
-    AxVacant, AxParked, AxAwaitIdle, AxAvailable, AxInFlight, AxQuarantine
+    AxVacant, AxParked, AxAwaitIdle, AxAvailable, AxInFlight, AxQuarantine, AxRingOwned
 } AxBufferState;
 
 typedef struct AxTransfer {
@@ -32,6 +32,7 @@ typedef struct AxPool {
     AxBufferState state;
     uint64_t epoch;
     AxTransfer current;
+    unsigned ringDepth; // exclusive offline bank, incompatible with single RX mode
 } AxPool;
 
 int AxPoolPrepare(AxPool *p, const AxResources *r, const AxMapping *mapping);

@@ -88,7 +88,7 @@ int AxPoolComplete(AxPool *p, AxTransfer t)
 int AxPoolCleanup(AxPool *p, const void *file, uint64_t generation)
 {
     if (!AxCleanup(&p->life.session, file, generation)) return 0;
-    if (p->state == AxInFlight) return Quarantine(p);
+    if (p->state == AxInFlight || p->state == AxRingOwned) return Quarantine(p);
     return 1;
 }
 
