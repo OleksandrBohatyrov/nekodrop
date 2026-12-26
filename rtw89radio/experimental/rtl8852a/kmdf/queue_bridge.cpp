@@ -68,7 +68,7 @@ Status QueueBridge::consume(Receipt receipt) {
   const auto result = bank_.consume(receipt.ticket);
   if (result == Status::inactive) return fail();
   if (result == Status::ok) {
-    std::fill_n(shadow_.data()+offset,8,0);
+    std::fill_n(shadow_.data()+offset,8,uint8_t{0});
     --pending_;
   }
   return result;
