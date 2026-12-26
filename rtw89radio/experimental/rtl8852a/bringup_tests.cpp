@@ -7,6 +7,8 @@
 #include <fstream>
 #include <string_view>
 
+namespace axlab::rings { void duplex_tests(const std::vector<uint8_t>&); }
+
 namespace {
 using namespace axlab::bringup;
 namespace compat = axlab::compat;
@@ -829,6 +831,7 @@ int main(int argc, char** argv) {
       preflight();
     }
     else if (argc == 2 && std::string_view(argv[1]) == "--awdl") link_tests();
+    else if (argc == 2 && std::string_view(argv[1]) == "--kmdf-duplex") axlab::rings::duplex_tests(action_rx());
     else if (argc == 2 && std::string_view(argv[1]) == "--kmdf-tx") tx_path_tests();
     else if (argc == 2 && std::string_view(argv[1]) == "--kmdf-rx") rx_path_tests();
     else if (argc == 2 && std::string_view(argv[1]) == "--identity") identity_tests();

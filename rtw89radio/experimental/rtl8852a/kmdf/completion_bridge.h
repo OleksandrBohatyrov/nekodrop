@@ -30,6 +30,9 @@ public:
   unsigned rejected() const { return rejected_; }
   std::span<const uint8_t> shadow() const { return shadow_; }
 private:
+  friend class DuplexDevice;
+  std::optional<Work> stage_frame(unsigned source, std::span<const uint8_t>);
+  std::optional<std::vector<uint8_t>> finish_frame(const Work&, std::optional<Outcome>);
   bool active() const;
   bool current(const Work&) const;
   void fault();

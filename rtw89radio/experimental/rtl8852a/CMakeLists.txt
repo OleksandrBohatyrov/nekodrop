@@ -80,12 +80,15 @@ else()
   target_compile_options(rtl8852a_completion_selftest PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 add_test(NAME ax.kmdf_completion COMMAND rtl8852a_completion_selftest)
+find_package(Threads REQUIRED)
 add_executable(rtl8852a_bringup_selftest bringup.cpp bringup_tests.cpp offline_link.cpp
+               kmdf/duplex.c kmdf/duplex_device.cpp kmdf/duplex_tests.cpp
                kmdf/completion.c kmdf/completion_bridge.cpp kmdf/tx_path.c kmdf/virtual_tx.cpp
                kmdf/rx_path.c kmdf/queue_plan.c kmdf/common.c kmdf/pnp.c kmdf/session.c kmdf/frame.c
                firmware.cpp power.cpp buffers.cpp lifecycle.cpp rings.cpp
                descriptors.cpp txwd.cpp mailbox.cpp efuse.cpp tables.cpp rfk.cpp)
 target_compile_features(rtl8852a_bringup_selftest PRIVATE cxx_std_20)
+target_link_libraries(rtl8852a_bringup_selftest PRIVATE Threads::Threads)
 target_include_directories(rtl8852a_bringup_selftest PRIVATE ../../../radiocommon/include ../../src)
 set(AX_WINAWDL_SOURCE "" CACHE PATH "Clean pinned winawdl checkout for offline client tests")
 set(AX_OWL_SOURCE "" CACHE PATH "Clean pinned OWL checkout used by patch-awdl.py")
@@ -96,6 +99,8 @@ endif()
 add_test(NAME ax.awdl_link COMMAND rtl8852a_bringup_selftest --awdl)
 add_test(NAME ax.kmdf_rx COMMAND rtl8852a_bringup_selftest --kmdf-rx)
 add_test(NAME ax.kmdf_tx COMMAND rtl8852a_bringup_selftest --kmdf-tx)
+add_test(NAME ax.kmdf_duplex COMMAND rtl8852a_bringup_selftest --kmdf-duplex)
+set_tests_properties(ax.kmdf_duplex PROPERTIES TIMEOUT 30)
 add_test(NAME ax.identity COMMAND rtl8852a_bringup_selftest --identity)
 add_test(NAME ax.compatibility COMMAND rtl8852a_bringup_selftest --compatibility)
 add_test(NAME ax.policy COMMAND ${CMAKE_COMMAND}
