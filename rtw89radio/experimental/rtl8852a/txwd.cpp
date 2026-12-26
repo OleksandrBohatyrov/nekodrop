@@ -21,6 +21,10 @@ std::optional<unsigned> channel(unsigned qsel) {
 }
 
 Status TxPages::open(unsigned depth, unsigned pages) {
+  return open_at(depth,pages,0);
+}
+
+Status TxPages::open_at(unsigned depth, unsigned pages, uint64_t base) {
   if (!pages || pages > rtl8852a::page_count) return Status::bad_depth;
   std::array<Pool,12> next{};
   for (auto& pool : next) {
@@ -29,7 +33,7 @@ Status TxPages::open(unsigned depth, unsigned pages) {
     std::iota(pool.free_ids.begin(),pool.free_ids.end(),0u);
     pool.count = pages;
   }
-  auto status = bank_.open(depth,0,dual());
+  auto status = bank_.open(depth,base,dual());
   if (status == Status::ok) pools_.swap(next);
   return status;
 }
@@ -50,13 +54,19 @@ Result<Submission> TxPages::submit(unsigned qsel, Tx tx) {
   auto& pool = pools_[*ch];
   if (!pool.count) return Status::exhausted;
   tx.page = pool.free_ids[pool.head];
+  // The mapped fixture reserves a 128-byte WD and 2048-byte payload per page.
+  const auto mapped = mapped_pages_ + (*ch * pool.slots.size() + tx.page) * 2176;
+  if (mapped_pages_) {
+    if (tx.length > 2048) return Status::malformed;
+    tx.address = mapped + 128;
+  }
   auto wd = encode(tx);
   if (!wd) return Status::malformed;
   // AX body0 bits 19:16 and body2 bits 22:17. Stage 2 encoder leaves both zero.
   (*wd)[2] |= static_cast<uint8_t>(*ch);
   (*wd)[10] |= static_cast<uint8_t>(qsel << 1);
   // Reserve 64 KiB per channel beyond the largest Stage 3D fixture.
-  const auto address = 0x1000000u + *ch * 65536u + tx.page * 128u;
+  const auto address = mapped_pages_ ? mapped : 0x1000000u + *ch * 65536u + tx.page * 128u;
   auto item = bank_.publish(static_cast<Queue>(*ch),64,0,0,address);
   if (auto error = std::get_if<Status>(&item)) return *error;
   const auto& bd = std::get<Item>(item);

@@ -22,6 +22,12 @@ uint32_t AxRingBytes(unsigned depth)
     return Payload(depth) + QueueCount * TableStride(depth);
 }
 
+uint32_t AxRingSlot(unsigned depth, unsigned queue, unsigned index)
+{
+    if (!AxRingBytes(depth) || queue >= QueueCount || index >= depth) return 0;
+    return Payload(depth) + queue * TableStride(depth) + index * BdBytes;
+}
+
 int AxRingBind(AxPool *p, const void *file, uint64_t generation, unsigned depth)
 {
     const AxSession *s = &p->life.session;
@@ -53,7 +59,7 @@ int AxRingCheck(const AxPool *p, unsigned queue, unsigned index,
         if (bytes != RxBytes || bd[3]) return 0;
         offset = TxCount * depth * TxStride + ((queue - TxCount) * depth + index) * RxStride;
     }
-    table = Payload(depth) + queue * TableStride(depth) + index * BdBytes;
+    table = AxRingSlot(depth, queue, index);
     if (address != p->mapping.logical + offset || offset + bytes > Payload(depth) ||
         table + BdBytes > p->mapping.length) return 0;
     *descriptorOffset = table;

@@ -42,6 +42,9 @@ public:
   bool held() const { return bank_.held(); }
 private:
   friend class mailbox::Session;
+  friend class CompletionBridge;
+  Status open_at(unsigned depth, unsigned pages, uint64_t base);
+  uint64_t mapped_pages_ = 0;
   struct Slot {
     std::array<uint8_t,128> bytes{};
     std::optional<Pending> owner;
