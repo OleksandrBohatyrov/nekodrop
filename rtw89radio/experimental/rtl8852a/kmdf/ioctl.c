@@ -2,7 +2,7 @@
 // Compile-only KMDF adapter. AxRejectDevice never calls these helpers.
 #include <ntddk.h>
 #include <wdf.h>
-#include "pnp.h"
+#include "common.h"
 
 #define AX_TYPE 0x8001u
 C_ASSERT(AX_CONTROL == CTL_CODE(AX_TYPE, 0x801, METHOD_BUFFERED,
@@ -10,7 +10,7 @@ C_ASSERT(AX_CONTROL == CTL_CODE(AX_TYPE, 0x801, METHOD_BUFFERED,
 
 typedef struct AxDevice {
     KSPIN_LOCK lock;
-    AxLifecycle life;
+    AxPool pool;
 } AxDevice;
 typedef struct AxFile {
     uint64_t generation;
@@ -26,6 +26,17 @@ EVT_WDF_DEVICE_RELEASE_HARDWARE AxReleaseHardware;
 EVT_WDF_DEVICE_D0_ENTRY AxD0Entry;
 EVT_WDF_DEVICE_D0_EXIT AxD0Exit;
 EVT_WDF_DEVICE_SURPRISE_REMOVAL AxSurpriseRemoval;
+
+// Type-check a candidate 32-bit configuration only. No enabler or buffer
+// is created, and no WDF DMA method is invoked.
+int AxDescribeDma(PWDF_DMA_ENABLER_CONFIG profile, PWDF_COMMON_BUFFER_CONFIG buffer,
+                  ULONG capacity)
+{
+    if (!profile || !buffer || !capacity) return 0;
+    WDF_DMA_ENABLER_CONFIG_INIT(profile, WdfDmaProfileScatterGather, capacity);
+    WDF_COMMON_BUFFER_CONFIG_INIT(buffer, AX_LAB_ALIGNMENT - 1);
+    return 1;
+}
 
 // Descriptions only. No creation of a device, name, queue or interface.
 NTSTATUS AxDescribeIo(PWDFDEVICE_INIT init, PWDF_OBJECT_ATTRIBUTES attributes,
@@ -59,7 +70,7 @@ void AxInitializeContext(WDFDEVICE device)
 {
     AxDevice *d = AxGetDevice(device);
     KeInitializeSpinLock(&d->lock);
-    RtlZeroMemory(&d->life, sizeof(d->life));
+    RtlZeroMemory(&d->pool, sizeof(d->pool));
 }
 
 _Use_decl_annotations_
@@ -71,7 +82,7 @@ NTSTATUS AxPrepareHardware(WDFDEVICE device, WDFCMRESLIST raw, WDFCMRESLIST tran
     UNREFERENCED_PARAMETER(translated);
     // No trusted source of BAR evidence in the kernel prototype.
     KeAcquireSpinLock(&d->lock, &irql);
-    AxPrepare(&d->life, NULL);
+    AxPoolPrepare(&d->pool, NULL, NULL);
     KeReleaseSpinLock(&d->lock, irql);
     return STATUS_DEVICE_CONFIGURATION_ERROR;
 }
@@ -84,7 +95,7 @@ NTSTATUS AxD0Entry(WDFDEVICE device, WDF_POWER_DEVICE_STATE previous)
     int ok;
     UNREFERENCED_PARAMETER(previous);
     KeAcquireSpinLock(&d->lock, &irql);
-    ok = AxEnterD0(&d->life);
+    ok = AxPoolEnter(&d->pool);
     KeReleaseSpinLock(&d->lock, irql);
     return ok ? STATUS_SUCCESS : STATUS_INVALID_DEVICE_STATE;
 }
@@ -96,7 +107,7 @@ NTSTATUS AxD0Exit(WDFDEVICE device, WDF_POWER_DEVICE_STATE target)
     KIRQL irql;
     int ok;
     KeAcquireSpinLock(&d->lock, &irql);
-    ok = AxLeaveD0(&d->life, target == WdfPowerDeviceD3Final);
+    ok = AxPoolExit(&d->pool, target == WdfPowerDeviceD3Final);
     KeReleaseSpinLock(&d->lock, irql);
     return ok ? STATUS_SUCCESS : STATUS_INVALID_DEVICE_STATE;
 }
@@ -109,7 +120,7 @@ NTSTATUS AxReleaseHardware(WDFDEVICE device, WDFCMRESLIST translated)
     int ok;
     UNREFERENCED_PARAMETER(translated);
     KeAcquireSpinLock(&d->lock, &irql);
-    ok = AxRelease(&d->life);
+    ok = AxPoolRelease(&d->pool);
     KeReleaseSpinLock(&d->lock, irql);
     return ok ? STATUS_SUCCESS : STATUS_INVALID_DEVICE_STATE;
 }
@@ -120,7 +131,7 @@ void AxSurpriseRemoval(WDFDEVICE device)
     AxDevice *d = AxGetDevice(device);
     KIRQL irql;
     KeAcquireSpinLock(&d->lock, &irql);
-    AxRemove(&d->life);
+    AxPoolRemove(&d->pool);
     KeReleaseSpinLock(&d->lock, irql);
 }
 
@@ -135,7 +146,7 @@ void AxFileCreate(WDFDEVICE device, WDFREQUEST request, WDFFILEOBJECT file)
         KeAcquireSpinLock(&d->lock, &irql);
         if (WdfRequestIsCanceled(request)) status = STATUS_CANCELLED;
         else {
-            f->generation = AxOpenD0(&d->life, file);
+            f->generation = AxPoolOpen(&d->pool, file);
             if (f->generation) status = STATUS_SUCCESS;
         }
         KeReleaseSpinLock(&d->lock, irql);
@@ -150,7 +161,7 @@ void AxFileCleanup(WDFFILEOBJECT file)
     AxFile *f = AxGetFile(file);
     KIRQL irql;
     KeAcquireSpinLock(&d->lock, &irql);
-    AxCleanup(&d->life.session, file, f->generation);
+    AxPoolCleanup(&d->pool, file, f->generation);
     f->generation = 0;
     KeReleaseSpinLock(&d->lock, irql);
 }
@@ -179,7 +190,7 @@ static NTSTATUS AxProcess(WDFQUEUE queue, WDFREQUEST request, size_t space,
     d = AxGetDevice(WdfIoQueueGetDevice(queue));
     f = AxGetFile(file);
     KeAcquireSpinLock(&d->lock, &irql);
-    result = AxDispatch(&d->life.session, file, f->generation, code,
+    result = AxPoolDispatch(&d->pool, file, f->generation, code,
                         WdfRequestIsCanceled(request), input, length, output, space);
     KeReleaseSpinLock(&d->lock, irql);
     switch (result) {

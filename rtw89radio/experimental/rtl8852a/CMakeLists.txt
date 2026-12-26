@@ -50,6 +50,15 @@ else()
   target_compile_options(rtl8852a_pnp_selftest PRIVATE -Wall -Wextra -Wpedantic)
 endif()
 add_test(NAME ax.kmdf_pnp COMMAND rtl8852a_pnp_selftest)
+add_executable(rtl8852a_common_selftest kmdf/common.c kmdf/pnp.c kmdf/session.c kmdf/frame.c
+               kmdf/common_tests.cpp)
+target_compile_features(rtl8852a_common_selftest PRIVATE cxx_std_20)
+if(MSVC)
+  target_compile_options(rtl8852a_common_selftest PRIVATE /W4 /utf-8 $<$<COMPILE_LANGUAGE:CXX>:/permissive->)
+else()
+  target_compile_options(rtl8852a_common_selftest PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+add_test(NAME ax.kmdf_common COMMAND rtl8852a_common_selftest)
 add_executable(rtl8852a_bringup_selftest bringup.cpp bringup_tests.cpp offline_link.cpp
                firmware.cpp power.cpp buffers.cpp lifecycle.cpp rings.cpp
                descriptors.cpp txwd.cpp mailbox.cpp efuse.cpp tables.cpp rfk.cpp)
