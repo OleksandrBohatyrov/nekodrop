@@ -3,6 +3,7 @@
 #include "awdl_policy.h"
 #include "awdl_schedule.h"
 #include "rtw89_radiotap.h"
+#include <algorithm>
 #include <bit>
 #include <cstring>
 
@@ -20,7 +21,7 @@ bool matches(fw::Bytes bytes, const Mac& mac) {
 Status Offline::check() {
   if (cycle_.phase() != bringup::Phase::simulated_ready) return Status::inactive;
   if (!cycle_.same_device()) {
-    cycle_.shutdown(); // close_pass refuses to touch a replacement
+    disconnect(); // close_pass refuses to touch a replacement
     return Status::changed;
   }
   return Status::ok;
@@ -33,9 +34,57 @@ std::optional<Wire> Offline::connect(const bringup::Scenario& s, uint8_t channel
   Wire message(sizeof(header)+sizeof(hello));
   std::memcpy(message.data(),&header,sizeof(header));
   std::memcpy(message.data()+sizeof(header),&hello,sizeof(hello));
+  const auto depth = s.depth;
+  const auto capacity = AxRingBytes(depth);
+  if (!capacity || cycle_.phase() != bringup::Phase::cold) return {};
+  Wire storage(capacity);
   if (!cycle_.start(s)) return {};
+  // Mirror the existing Cycle bank's zero-based synthetic mapping. The
+  // completed bring-up includes its idle check. No second Bank is opened.
+  constexpr AxWindow raw{0x10000,0x1320,2}, translated{0x100000000,0x1320,2};
+  const AxResources resources{&raw,&translated,1,1,capacity};
+  const AxMapping mapping{AxLogical,0,capacity,1,1};
+  const auto& trace = cycle_.trace();
+  const bool preflight = std::find(trace.begin(),trace.end(),
+      bringup::Point{bringup::Pass::full,bringup::Stage::idle}) != trace.end();
+  if (!AxPoolPrepare(&pool_,&resources,&mapping) || !AxPoolEnter(&pool_) ||
+      !AxPoolIdle(&pool_,pool_.epoch,preflight && cycle_.held()) ||
+      !AxRingBind(&pool_,this,AxPoolOpen(&pool_,this),depth)) {
+    AxPoolRemove(&pool_);
+    cycle_.shutdown();
+    return {};
+  }
+  shadow_.swap(storage);
   channel_ = channel;
   return message;
+}
+
+Error Offline::disconnect() {
+  const auto result = cycle_.shutdown();
+  if (pool_.state == AxRingOwned) {
+    if (!AxRingStop(&pool_,!path_.pending.sequence,result == Error::none) ||
+        !AxPoolRelease(&pool_))
+      return result == Error::none ? Error::invalid_state : result;
+    shadow_.clear();
+  }
+  return result;
+}
+
+bool Offline::copy_rx(fw::Bytes input, Wire& output) {
+  auto* bank = cycle_.rx_bank();
+  if (!bank || pool_.state != AxRingOwned) return false;
+  const uint32_t info = 0xc000u | static_cast<uint32_t>(input.size()+4) |
+                        (static_cast<uint32_t>(path_.copied & 0x1fff) << 16);
+  auto item = bank->arrive(rings::Queue::rxq,info);
+  auto* entry = std::get_if<rings::Item>(&item);
+  if (!entry || entry->written != input.size()+4 || entry->tag != info >> 16) return false;
+  const auto t = entry->ticket;
+  AxRxTicket ticket{&pool_,pool_.epoch,pool_.life.session.generation,t.generation,
+                    static_cast<unsigned>(t.queue),t.index,info};
+  return AxRxStage(&path_,&pool_,ticket,entry->descriptor.data(),entry->descriptor.size(),
+                   input.data(),input.size(),shadow_.data(),shadow_.size()) &&
+         AxRxTake(&path_,&pool_,ticket,shadow_.data(),shadow_.size(),output.data(),output.size()) &&
+         bank->consume(t) == rings::Status::ok;
 }
 
 Status Offline::command(fw::Bytes message) {
@@ -138,15 +187,18 @@ Result Offline::receive_frame(fw::Bytes bytes, uint8_t channel, int8_t dbm, Fram
   if (auto state = check(); state != Status::ok) return state;
   if (channel != channel_) return Status::wrong_channel;
   if (dbm < -110 || dbm > 0) return Status::malformed;
-  // Exactly one FCS-free synthetic MPDU, no trailing padding or aggregation.
-  const auto rx = decode(bytes);
-  if (!rx || rx->crc_error || rx->icv_error || rx->offset + rx->length != bytes.size() ||
-      bytes.size() > 11494) return Status::bad_frame;
-  if (cycle_.consume_rx(bytes.size()) != rings::Status::ok) {
+  if (bytes.size() < 16 || bytes.size() > 11494) return Status::bad_frame;
+  Wire copy(bytes.size());
+  if (!copy_rx(bytes,copy)) {
+    AxPoolRemove(&pool_);
     cycle_.shutdown();
     return Status::ring_failure;
   }
-  const auto frame = bytes.subspan(rx->offset,rx->length);
+  // Decode only the owned copy, after returning the slot to the bank.
+  const auto rx = decode(copy);
+  if (!rx || rx->crc_error || rx->icv_error || rx->offset + rx->length != copy.size())
+    return Status::bad_frame;
+  const auto frame = fw::Bytes(copy).subspan(rx->offset,rx->length);
   if ((!data && !awdl::is_awdl_action(frame.data(),frame.size())) || frame.size() < 40 ||
       (frame[1] & 0xc7) || (frame[22] & 0x0f)) return Status::bad_frame;
   if (!matches(frame.subspan(16),awdl_bssid) ||

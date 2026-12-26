@@ -73,6 +73,10 @@ public:
 private:
   friend class link::Offline;
   bool same_device() const { return bus_.instance == instance_ && bus_.identity() == lenovo; }
+  rings::Bank* rx_bank() {
+    return phase_ == Phase::simulated_ready && active_ && same_device()
+        ? &active_->session.bank() : nullptr;
+  }
   rings::Status consume_rx(size_t size);
   struct Context {
     Context(MockPcie& bus, const power::Scenario& s)

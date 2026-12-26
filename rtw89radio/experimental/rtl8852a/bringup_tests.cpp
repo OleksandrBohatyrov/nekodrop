@@ -439,6 +439,99 @@ Wire action_rx() {
   return packet;
 }
 
+void rx_path_tests() {
+  constexpr AxWindow raw{0x10000,0x1320,2}, translated{0x100000000,0x1320,2};
+  AxPool pool{};
+  AxRxPath path{};
+  const auto capacity = AxRingBytes(2);
+  const AxResources resources{&raw,&translated,1,1,capacity};
+  const AxMapping mapping{AxLogical,(UINT64_C(1)<<32)-capacity,capacity,1,1};
+  CHECK(AxPoolPrepare(&pool,&resources,&mapping) && AxPoolEnter(&pool));
+  CHECK(AxPoolIdle(&pool,pool.epoch,1));
+  const auto gen = AxPoolOpen(&pool,&path);
+  CHECK(AxRingBind(&pool,&path,gen,2));
+  constexpr unsigned slot = 13*2*128+11520;
+  auto bd = std::get<axlab::rings::Descriptor>(axlab::rings::encode_bd(
+      axlab::rings::Queue::rxq,11498,mapping.logical+slot));
+  Wire shadow(capacity), packet = action_rx(), output(packet.size(),0xaa);
+  const auto original = packet;
+  AxRxTicket t{&pool,pool.epoch,gen,42,13,1,0x1fffc000u | static_cast<unsigned>(packet.size()+4)};
+  auto stage = [&](AxRxTicket ticket) {
+    return AxRxStage(&path,&pool,ticket,bd.data(),bd.size(),packet.data(),packet.size(),
+                     shadow.data(),shadow.size());
+  };
+  auto take = [&](AxRxTicket ticket) {
+    return AxRxTake(&path,&pool,ticket,shadow.data(),shadow.size(),output.data(),output.size());
+  };
+  CHECK(!take(t));
+  for (auto mask : {1u,0x4000u,0x8000u,0x20000000u}) {
+    auto bad = t;
+    bad.info ^= mask;
+    CHECK(!stage(bad));
+  }
+  auto bad = t;
+  bad.queue = 14; // RPQ carries reports, never AWDL
+  CHECK(!stage(bad));
+  bad = t;
+  ++bad.index;
+  CHECK(!stage(bad));
+  bd[4] ^= 1;
+  CHECK(!stage(t));
+  bd[4] ^= 1;
+  CHECK(stage(t) && !stage(t));
+  packet[16] ^= 1;
+  AxPool other = pool;
+  bad = t;
+  bad.pool = &other;
+  CHECK(!take(bad));
+  CHECK(!AxRxTake(&path,&other,bad,shadow.data(),shadow.size(),output.data(),output.size()));
+  bad = t;
+  ++bad.sequence;
+  CHECK(!take(bad));
+  bad = t;
+  ++bad.session;
+  CHECK(!take(bad));
+  bad = t;
+  ++bad.epoch;
+  CHECK(!take(bad));
+  for (auto pos : {slot+2,AxRingSlot(2,13,1)+4}) {
+    shadow[pos] ^= 1;
+    CHECK(!take(t));
+    shadow[pos] ^= 1;
+  }
+  CHECK(!AxRxTake(&path,&pool,t,shadow.data(),shadow.size(),output.data(),output.size()-1));
+  CHECK(output == Wire(output.size(),0xaa));
+  CHECK(take(t) && output == original && !take(t) && !stage(t));
+  CHECK(std::all_of(shadow.begin(),shadow.end(),[](auto b){return b==0;}));
+  packet.assign(11494,0x5a);
+  output.resize(packet.size());
+  ++t.sequence;
+  t.info = 0xc000 | 11498;
+  CHECK(stage(t) && take(t) && output == packet);
+  ++t.sequence;
+  packet.push_back(1);
+  ++t.info;
+  CHECK(!stage(t));
+  packet.pop_back();
+  --t.info;
+  CHECK(stage(t));
+  AxPoolRemove(&pool);
+  CHECK(!take(t) && pool.state == AxQuarantine && path.copied == 2);
+
+  Rig r;
+  link::Offline radio(r.bus);
+  CHECK(radio.connect(r.s,149) && radio.buffer_state() == AxRingOwned);
+  for (auto bit : {2,4}) {
+    auto damaged = original;
+    damaged[13] = static_cast<uint8_t>(bit);
+    CHECK(std::get<link::Status>(radio.receive(damaged,149,-42)) == link::Status::bad_frame);
+  }
+  auto received = std::get<link::Reception>(radio.receive(original,149,-42));
+  CHECK(received.schedule && received.wire.size() == 142 && radio.copied() == 3);
+  CHECK(radio.disconnect() == Error::none && radio.buffer_state() == AxVacant);
+  CHECK(!radio.tx_allowed);
+}
+
 void link_tests() {
   using link::Status;
   Rig r;
@@ -553,6 +646,7 @@ void link_tests() {
   CHECK(lost.connect(stuck.s,6) == hello);
   stuck.bus.words[Reg::busy2] = 1;
   CHECK(lost.disconnect() == Error::timeout && lost.command(tx) == Status::inactive);
+  CHECK(lost.buffer_state() == AxQuarantine);
   blocked(stuck.bus,stuck.s,Ownership::quarantined);
 }
 
@@ -644,6 +738,7 @@ int main(int argc, char** argv) {
       preflight();
     }
     else if (argc == 2 && std::string_view(argv[1]) == "--awdl") link_tests();
+    else if (argc == 2 && std::string_view(argv[1]) == "--kmdf-rx") rx_path_tests();
     else if (argc == 2 && std::string_view(argv[1]) == "--identity") identity_tests();
     else if (argc == 2 && std::string_view(argv[1]) == "--compatibility") compatibility_tests();
     else if (argc == 2 && std::string_view(argv[1]) == "--export-synthetic") {

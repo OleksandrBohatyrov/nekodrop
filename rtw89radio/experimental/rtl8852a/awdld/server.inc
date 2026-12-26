@@ -102,8 +102,10 @@ void client_session(HANDLE endpoint, std::string_view mode) {
           CHECK(std::get<link::Status>(receive_data()) == link::Status::filtered);
           packet[16+63] ^= 1;
         }
+        const auto before_copy = radio.copied();
         auto result = data ? receive_data()
                            : radio.receive(packet,149,mode == "owl_weak" ? -90 : -42);
+        CHECK(radio.copied() == before_copy+1 && radio.buffer_state() == AxRingOwned);
         CHECK(std::holds_alternative<link::Reception>(result));
         auto& rx = std::get<link::Reception>(result);
         CHECK(data ? !rx.schedule : rx.schedule && rx.schedule->front() == 149);
@@ -133,6 +135,7 @@ void client_session(HANDLE endpoint, std::string_view mode) {
     Wire batch;
     for (unsigned i=0; i<2; ++i) {
       auto rx = std::get<link::Reception>(radio.receive(packet,149,-42));
+      CHECK(radio.copied() == i+1 && radio.buffer_state() == AxRingOwned);
       CHECK(rx.schedule && rx.wire.size() == 142);
       batch.insert(batch.end(),rx.wire.begin(),rx.wire.end());
       ++packet[31];
