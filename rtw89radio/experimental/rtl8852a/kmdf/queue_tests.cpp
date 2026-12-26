@@ -37,6 +37,38 @@ uint64_t prepare(AxPool& p, uint32_t bytes, uint64_t base = 0x10000) {
   return AxPoolOpen(&p,&file);
 }
 
+// The 4H control path and the 4Q ring path are mutually exclusive.
+// Check valid, owner-authorized requests so malformed input cannot mask a regression.
+void control_boundary() {
+  for (uint8_t op : std::array<uint8_t,3>{1,2,3}) {
+    AxPool p{};
+    Rig r(p);
+    auto gen = prepare(p,AxRingBytes(3));
+    CHECK(gen == 1);
+    std::array<uint8_t,AX_BYTES> request{'A','X','4','H',1,op,0,0,1};
+    request[16] = 1;
+    if (op == 1) request[28] = 32;
+    AxCommand decoded{};
+    CHECK(AxDecodeRequest(request.data(),request.size(),gen,0,&decoded) && decoded.opcode == op);
+    AxPool control{};
+    CHECK(prepare(control,AxRingBytes(3),0x80000) == gen);
+    auto dispatch = [&](AxPool& pool, auto& io) {
+      return AxPoolDispatch(&pool,&file,gen,AX_CONTROL,0,io.data(),io.size(),io.data(),io.size());
+    };
+    auto io = request;
+    CHECK(dispatch(control,io) == AxAccepted);
+    if (op == 1) CHECK(AxPoolComplete(&control,control.current));
+    CHECK(AxPoolExit(&control,0) && AxPoolRelease(&control));
+
+    CHECK(r.bridge.open(&file,gen,3) == Status::ok);
+    io = request;
+    CHECK(dispatch(p,io) == AxDenied && io == request);
+    CHECK(p.state == AxRingOwned && p.life.session.owner == &file &&
+          !p.life.session.previous && !p.life.session.pending);
+    CHECK(r.bridge.stop() && AxPoolRelease(&p));
+  }
+}
+
 void layout() {
   CHECK(!AxRingBytes(1) && !AxRingBytes(257) && !AxRingBytes(UINT32_MAX));
   CHECK(AxRingBytes(2) == 49408 + 15*128);
@@ -173,6 +205,7 @@ void faults() {
 } // namespace
 
 int main() {
+  control_boundary();
   layout();
   stale();
   bounds();

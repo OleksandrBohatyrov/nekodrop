@@ -4,6 +4,8 @@ on:
     branches: [feature/rtl8852ae-support]
     paths:
       - '.github/workflows/rtl8852a-offline.yml'
+      - 'tests/rtl8852ae/kmdf_audit.py'
+      - 'rtw89radio/CMakeLists.txt'
       - 'rtw89radio/experimental/rtl8852a/**'
       - 'rust/crates/nekodrop-airdrop/**'
       - 'rust/Cargo.lock'
@@ -19,6 +21,8 @@ on:
   pull_request:
     paths:
       - '.github/workflows/rtl8852a-offline.yml'
+      - 'tests/rtl8852ae/kmdf_audit.py'
+      - 'rtw89radio/CMakeLists.txt'
       - 'rtw89radio/experimental/rtl8852a/**'
       - 'rust/crates/nekodrop-airdrop/**'
       - 'rust/Cargo.lock'
@@ -43,6 +47,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Audit the refusal-only KMDF boundary
+        run: python -I tests/rtl8852ae/kmdf_audit.py
       - name: Compile, link and inspect KMDF without deployment
         shell: pwsh
         run: |
