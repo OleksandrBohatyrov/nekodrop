@@ -3,12 +3,13 @@
 #include <algorithm>
 
 namespace axlab::rings {
-uint64_t DuplexDevice::start() {
+uint64_t DuplexDevice::start(unsigned source) {
   std::lock_guard guard(lock_);
-  if (bank_) return 0;
+  if (bank_ || (source != 1 && source != 7 && source != 8)) return 0;
   auto bank = std::make_unique<tx_fixture::Sender>(2);
   if (!AxDuplexBind(&gate_,&bank->pool)) return 0;
   bank_ = std::move(bank);
+  source_ = source;
   rx_ = {};
   return gate_.generation;
 }
@@ -20,7 +21,7 @@ std::optional<AxLease> DuplexDevice::begin(uint64_t generation, AxFlow flow,
   if (!AxDuplexBegin(&gate_,generation,flow,&lease)) return {};
   auto& bridge = bank_->bridge;
   if (flow == AxSending) {
-    tx_ = bridge.stage_frame(1,bytes);
+    tx_ = bridge.stage_frame(source_,bytes);
     if (tx_) return lease;
   } else if (bytes.size() >= 16 && bytes.size() <= 11494) {
     const auto depth = bank_->pool.ringDepth;

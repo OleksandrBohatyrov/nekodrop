@@ -26,8 +26,19 @@ if code.count(start) != 1 or code.count(end) != 1:
 dispatch = code[code.index(start):code.index(end)]
 if not dispatch.endswith("}\n") or "handle_ask(" not in dispatch or "handle_upload(" not in dispatch:
     sys.exit("Missing AirDrop dispatch loop")
+# Observe accepted chunk data only after the actual extractor consumed it.
+# Only the disposable test copy has this task-local progress observer.
+marker = "                    left -= take as u64;\n                    incoming.progress(acc, extractor.payload_bytes());"
+if code.count(marker) != 1:
+    sys.exit("Review chunked upload progress observation")
+receiver.write_text(code.replace(marker, marker +
+    "\n                    let _ = AX_UPLOAD.try_with(|n| n.set(wire_total));"), encoding="utf-8")
 with receiver.open("a", encoding="utf-8") as out:
     out.write("""
+tokio::task_local! {
+    pub(crate) static AX_UPLOAD: std::cell::Cell<u64>;
+}
+
 #[cfg(test)]
 pub(crate) async fn ax_dispatch<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     tls: S, peer_ip: String, settings: Settings,

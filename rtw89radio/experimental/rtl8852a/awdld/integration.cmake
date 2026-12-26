@@ -58,6 +58,11 @@ if(AX_RADIOTAP_SOURCE)
   add_test(NAME ax.owl.ip COMMAND "${Python3_EXECUTABLE}" -I "${harness}/run.py"
     "$<TARGET_FILE:rtl8852a_bringup_selftest>" "${owl_build}/owl_client.exe" ip_probe)
   set_tests_properties(ax.owl.ip PROPERTIES TIMEOUT 40)
+  foreach(fault stop loss)
+    add_test(NAME ax.owl.duplex.${fault} COMMAND "${Python3_EXECUTABLE}" -I "${harness}/run.py"
+      "$<TARGET_FILE:rtl8852a_bringup_selftest>" "${owl_build}/owl_client.exe" ip_probe_${fault})
+    set_tests_properties(ax.owl.duplex.${fault} PROPERTIES TIMEOUT 40)
+  endforeach()
   add_test(NAME ax.owl.mesh COMMAND "${Python3_EXECUTABLE}" -I "${harness}/run.py"
     "$<TARGET_FILE:rtl8852a_bringup_selftest>" "${owl_build}/owl_client.exe" mesh_probe)
   set_tests_properties(ax.owl.mesh PROPERTIES TIMEOUT 40)

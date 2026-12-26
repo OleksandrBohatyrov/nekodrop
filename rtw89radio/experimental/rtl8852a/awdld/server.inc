@@ -51,6 +51,15 @@ Wire read_command(HANDLE endpoint) {
 
 void client_session(HANDLE endpoint, std::string_view mode) {
   CHECK(GetFileType(endpoint) == FILE_TYPE_PIPE);
+  unsigned source = 0;
+  if (mode.starts_with("duplex_")) {
+    mode.remove_prefix(7);
+    CHECK(mode.size() > 2 && mode[1] == '_');
+    source = static_cast<unsigned>(mode[0]-'0');
+    CHECK(source == 1 || source == 7 || source == 8);
+    mode.remove_prefix(2);
+    CHECK(mode == "pair_mesh" || mode == "pair_ip" || mode == "pair_relay");
+  }
   const bool owl = mode.starts_with("owl_");
   const bool pair = mode.starts_with("pair_");
   const bool ip = mode == "pair_ip";
@@ -58,7 +67,8 @@ void client_session(HANDLE endpoint, std::string_view mode) {
   CHECK(pair || owl || mode == "exchange" || mode == "queue_limit" || mode == "version" || mode == "truncated" ||
         mode == "oversized" || mode == "replacement");
   Rig r;
-  link::Offline radio(r.bus);
+  axlab::rings::DuplexDevice device;
+  link::Offline radio(r.bus,source ? &device : nullptr,source);
   auto hello = radio.connect(r.s,6);
   CHECK(hello && hello->size() == 16);
   if (mode == "version") (*hello)[8] = 2;
@@ -74,10 +84,45 @@ void client_session(HANDLE endpoint, std::string_view mode) {
       auto input = GetStdHandle(STD_INPUT_HANDLE);
       CHECK(GetFileType(input) == FILE_TYPE_PIPE);
       unsigned count = 0;
+      unsigned sent = 0;
+      uint8_t interrupted = 0;
+      auto output = GetStdHandle(STD_OUTPUT_HANDLE);
+      if (source) CHECK(GetFileType(output) == FILE_TYPE_PIPE && radio.generation());
       while (pair || count < 4) {
         uint16_t length = 0;
         transfer(input,reinterpret_cast<uint8_t*>(&length),sizeof(length),false);
+        CHECK(!interrupted || !length);
+        // Private fixture framing only. The radio_link TX command stays disabled.
+        if (source && (length & 0x8000)) {
+          const unsigned op = length >> 12;
+          length &= 0xfff;
+          CHECK((op == 8 || ((op == 9 || op == 10) && ip && source == 1 && sent >= 3)) &&
+                length >= 40 && length <= 2048 && sent < 259);
+          Wire frame(length);
+          transfer(input,frame.data(),length,false);
+          CHECK(frame[0] == (sent < 2 ? 0xd0 : 8) && radio.channel() == 149);
+          const auto gen = radio.generation();
+          auto lease = device.begin(gen,AxSending,frame);
+          CHECK(lease);
+          if (op != 8) {
+            if (op == 9) CHECK(!device.stop(gen));
+            else CHECK(device.remove(gen));
+            CHECK(!device.complete(*lease) && !device.complete(*lease));
+            CHECK(!device.begin(gen,AxSending,frame));
+            CHECK(device.state() == (op == 9 ? AxVacant : AxQuarantine));
+            interrupted = static_cast<uint8_t>(op);
+            transfer(output,&interrupted,1,true);
+            continue;
+          }
+          auto copy = device.complete(*lease);
+          CHECK(copy && *copy == frame);
+          ++sent;
+          transfer(output,reinterpret_cast<uint8_t*>(&length),2,true);
+          transfer(output,copy->data(),copy->size(),true);
+          continue;
+        }
         if (pair && !length) {
+          CHECK(!source || sent >= 2);
           CHECK(count >= (mesh ? 4u : ip || mode == "pair_relay" ? 2u : 3u));
           auto idle = read_command(endpoint);
           CHECK(idle.size() == 9 && idle[0] == RADIO_LINK_SET_CHANNEL && !idle[8]);
@@ -142,7 +187,10 @@ void client_session(HANDLE endpoint, std::string_view mode) {
       }
       CHECK(!radio.cycle().pending_page() && !radio.tx_allowed);
       CHECK(CloseHandle(endpoint));
-      CHECK(radio.disconnect() == Error::none && r.bus.ownership() == Ownership::free);
+      const auto status = radio.disconnect();
+      CHECK(status == (interrupted == 10 ? Error::invalid_state : Error::none));
+      CHECK(radio.buffer_state() == (interrupted == 10 ? AxQuarantine : AxVacant));
+      CHECK(r.bus.ownership() == Ownership::free);
       return;
     }
     auto packet = action_rx();

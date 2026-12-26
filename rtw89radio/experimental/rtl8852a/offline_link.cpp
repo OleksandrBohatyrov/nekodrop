@@ -37,17 +37,22 @@ std::optional<Wire> Offline::connect(const bringup::Scenario& s, uint8_t channel
   const auto depth = s.depth;
   const auto capacity = AxRingBytes(depth);
   if (!capacity || cycle_.phase() != bringup::Phase::cold) return {};
-  Wire storage(capacity);
+  Wire storage(device_ ? 0 : capacity);
   if (!cycle_.start(s)) return {};
-  // Mirror the existing Cycle bank's zero-based synthetic mapping. The
-  // completed bring-up includes its idle check. No second Bank is opened.
+  // The legacy RX-only path mirrors Cycle's zero-based bank. Duplex fixtures
+  // use the shared 4Q pool after Cycle has confirmed its simulated idle check.
   constexpr AxWindow raw{0x10000,0x1320,2}, translated{0x100000000,0x1320,2};
   const AxResources resources{&raw,&translated,1,1,capacity};
   const AxMapping mapping{AxLogical,0,capacity,1,1};
   const auto& trace = cycle_.trace();
   const bool preflight = std::find(trace.begin(),trace.end(),
       bringup::Point{bringup::Pass::full,bringup::Stage::idle}) != trace.end();
-  if (!AxPoolPrepare(&pool_,&resources,&mapping) || !AxPoolEnter(&pool_) ||
+  if (device_) {
+    if (!preflight || !cycle_.held() || !(generation_ = device_->start(source_))) {
+      cycle_.shutdown();
+      return {};
+    }
+  } else if (!AxPoolPrepare(&pool_,&resources,&mapping) || !AxPoolEnter(&pool_) ||
       !AxPoolIdle(&pool_,pool_.epoch,preflight && cycle_.held()) ||
       !AxRingBind(&pool_,this,AxPoolOpen(&pool_,this),depth)) {
     AxPoolRemove(&pool_);
@@ -61,6 +66,11 @@ std::optional<Wire> Offline::connect(const bringup::Scenario& s, uint8_t channel
 
 Error Offline::disconnect() {
   const auto result = cycle_.shutdown();
+  if (device_ && generation_) {
+    if (result != Error::none) device_->remove(generation_);
+    if (device_->state() == AxRingOwned && !device_->stop(generation_)) return Error::invalid_state;
+    if (device_->state() != AxVacant && result == Error::none) return Error::invalid_state;
+  }
   if (pool_.state == AxRingOwned) {
     if (!AxRingStop(&pool_,!path_.pending.sequence,result == Error::none) ||
         !AxPoolRelease(&pool_))
@@ -71,6 +81,15 @@ Error Offline::disconnect() {
 }
 
 bool Offline::copy_rx(fw::Bytes input, Wire& output) {
+  if (device_) {
+    auto lease = device_->begin(generation_,AxReceiving,input);
+    if (!lease) return false;
+    auto copy = device_->complete(*lease);
+    if (!copy) return false;
+    output = std::move(*copy);
+    ++path_.copied;
+    return true;
+  }
   auto* bank = cycle_.rx_bank();
   if (!bank || pool_.state != AxRingOwned) return false;
   const uint32_t info = 0xc000u | static_cast<uint32_t>(input.size()+4) |
@@ -110,6 +129,7 @@ Status Offline::command(fw::Bytes message) {
     std::copy(body.begin(),body.end(),mac.begin());
     if (header.type == RADIO_LINK_SET_ADDRESS) {
       if ((mac[0] & 1) || mac == Mac{}) return Status::malformed;
+      if (device_ && mac != Mac{2,0,0,0,0,static_cast<uint8_t>(source_)}) return Status::filtered;
       address_ = mac;
     } else {
       filter_ = mac;
@@ -190,7 +210,8 @@ Result Offline::receive_frame(fw::Bytes bytes, uint8_t channel, int8_t dbm, Fram
   if (bytes.size() < 16 || bytes.size() > 11494) return Status::bad_frame;
   Wire copy(bytes.size());
   if (!copy_rx(bytes,copy)) {
-    AxPoolRemove(&pool_);
+    if (device_) device_->remove(generation_);
+    else AxPoolRemove(&pool_);
     cycle_.shutdown();
     return Status::ring_failure;
   }

@@ -11,7 +11,7 @@ namespace axlab::rings {
 class DuplexDevice {
 public:
   using Bytes = std::vector<uint8_t>;
-  uint64_t start();
+  uint64_t start(unsigned source = 1);
   std::optional<AxLease> begin(uint64_t generation, AxFlow flow, std::span<const uint8_t> bytes);
   std::optional<Bytes> complete(AxLease lease, Outcome outcome = Outcome::done);
   bool stop(uint64_t generation);
@@ -21,6 +21,7 @@ public:
 private:
   mutable std::mutex lock_;
   AxDuplex gate_{};
+  unsigned source_ = 0;
   std::unique_ptr<tx_fixture::Sender> bank_;
   std::optional<Work> tx_;
   AxRxPath rx_{};

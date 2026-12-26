@@ -162,10 +162,17 @@ pub(super) async fn exercise(link: &mut Link, addr: Ipv6Addr, settings: Settings
         }
     };
     let (result, _) = tokio::join!(peer.exchange(link, Some(scenario), deliver), action);
-    if scenario == Scenario::Accept { std::fs::remove_file(path).unwrap(); }
+    if scenario == Scenario::Accept {
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        std::fs::remove_file(path).unwrap();
+    }
     assert_eq!(watch.reached.load(Ordering::Acquire), scenario != Scenario::Changed);
     assert_eq!(watch.was_accepted.load(Ordering::Acquire), scenario == Scenario::Accept);
     assert!(!incoming.answer("r1", true));
+    if link.1.is_some_and(super::network::Fault::interrupts) {
+        assert!(matches!(result, Err(DeliverError::Failed { .. } | DeliverError::Retryable { .. })));
+        return;
+    }
     match scenario {
         Scenario::Accept => assert_eq!(result.unwrap(), Outcome::Sent),
         Scenario::Decline => assert_eq!(result.unwrap(), Outcome::Declined),

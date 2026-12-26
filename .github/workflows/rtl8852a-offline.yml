@@ -154,9 +154,11 @@ jobs:
           Remove-Item Env:NEKODROP_IDENTITY -ErrorAction SilentlyContinue
           Set-Location "$copy/rust"
           cargo test --locked -p nekodrop-airdrop --lib sender::ax_session:: -- --test-threads=1 --nocapture | Tee-Object -Variable report
-          if ($LASTEXITCODE -or !($report -match 'test result: ok\. 20 passed; 0 failed') -or
+          if ($LASTEXITCODE -or !($report -match 'test result: ok\. 22 passed; 0 failed') -or
+              !($report -match 'Duplex Stop during Upload after [1-9]\d* body bytes') -or
+              !($report -match 'Duplex Remove during Upload after [1-9]\d* body bytes') -or
               @($report -match '^test sender::ax_session::network::mesh::').Count -ne 4 -or
-              @($report -match '^test sender::ax_session::network::\w+ ').Count -ne 5 -or
+              @($report -match '^test sender::ax_session::network::\w+ ').Count -ne 7 -or
               @($report -match '^test sender::ax_session::tls::').Count -ne 7) {
-            throw 'All four plaintext, seven TLS, five TCP/IP and four multi-peer sessions are required'
+            throw 'Expected four plaintext, seven TLS, seven TCP/IP and four multi-peer sessions including both mid-upload interruptions'
           }

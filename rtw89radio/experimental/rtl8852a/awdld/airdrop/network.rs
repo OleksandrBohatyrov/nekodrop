@@ -128,7 +128,11 @@ pub(super) async fn udp(link: &mut Link, from: u8, bytes: &[u8]) -> Vec<u8> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum Fault { Clean, Loss, Reorder }
+pub(super) enum Fault { Clean, Loss, Reorder, Stop, Remove }
+
+impl Fault {
+    pub(super) fn interrupts(self) -> bool { matches!(self, Self::Stop | Self::Remove) }
+}
 
 #[derive(Default)]
 struct Trace {
@@ -136,6 +140,7 @@ struct Trace {
     fin: [bool; 2],
     held: Option<Vec<u8>>,
     recovered: bool,
+    interrupted: bool,
     packets: usize,
 }
 
@@ -159,7 +164,23 @@ impl Trace {
 
             // Faults only affect client data in the transfer connection. Never
             // synthesize ACKs or put lost data directly into a receive queue.
-            if i == 0 && fault != Fault::Clean && !self.recovered && !seg.payload().is_empty() {
+            if i == 0 && fault.interrupts() && !seg.payload().is_empty() {
+                let accepted = crate::receiver::AX_UPLOAD.with(|n| n.get());
+                if accepted > 0 {
+                    assert!(accepted < 49153 && self.syn == [true; 2] && !seg.fin());
+                    let op = if fault == Fault::Stop { b'S' } else { b'L' };
+                    let tx = link.0.stdin.as_mut().unwrap();
+                    tx.write_u8(op).await.unwrap();
+                    tx.write_u16_le(packet.len() as u16).await.unwrap();
+                    tx.write_all(&packet).await.unwrap();
+                    tx.flush().await.unwrap();
+                    assert_eq!(link.0.stdout.as_mut().unwrap().read_u8().await.unwrap(), op);
+                    println!("Duplex {fault:?} during Upload after {accepted} body bytes");
+                    self.interrupted = true;
+                    return;
+                }
+            }
+            if i == 0 && matches!(fault, Fault::Loss | Fault::Reorder) && !self.recovered && !seg.payload().is_empty() {
                 if let Some(first) = self.held.as_ref() {
                     let old = TcpPacket::new_checked(&first[40..]).unwrap();
                     if fault == Fault::Loss && seg.seq_number() == old.seq_number() {
@@ -210,6 +231,11 @@ pub(super) async fn tcp(link: &mut Link, left: DuplexStream, right: DuplexStream
                 lan.route(link, &mut nodes, i, &mut trace, tick * 5).await;
             } else {
                 trace.route(link, &mut nodes, i, fault).await;
+                if trace.interrupted {
+                    // Dropping both virtual streams propagates the failure to TLS.
+                    assert!(established && fault.interrupts());
+                    return;
+                }
             }
         }
         if !established {
@@ -241,6 +267,7 @@ pub(super) async fn tcp(link: &mut Link, left: DuplexStream, right: DuplexStream
             }
         }
         if nodes.iter_mut().all(|n| !n.socket().is_open()) {
+            assert!(!fault.interrupts(), "missing mid-upload interruption");
             if let Some(lan) = &neighbors { lan.verify(); }
             assert_eq!(trace.syn, [true; 2]);
             assert_eq!(trace.fin, [true; 2]);
@@ -255,12 +282,17 @@ pub(super) async fn tcp(link: &mut Link, left: DuplexStream, right: DuplexStream
 
 async fn run(scenario: Scenario, fault: Fault) {
     let case = if scenario == Scenario::Accept { Case::Accept } else { Case::NoAsk };
-    tokio::time::timeout(std::time::Duration::from_secs(25), session(case, Some(scenario), Some(fault)))
+    let task = crate::receiver::AX_UPLOAD.scope(std::cell::Cell::new(0), session(case, Some(scenario), Some(fault)));
+    tokio::time::timeout(std::time::Duration::from_secs(25), task)
         .await.unwrap();
 }
 
 #[tokio::test]
 async fn upload() { run(Scenario::Accept, Fault::Clean).await; }
+#[tokio::test]
+async fn stop_during_upload() { run(Scenario::Accept, Fault::Stop).await; }
+#[tokio::test]
+async fn remove_during_upload() { run(Scenario::Accept, Fault::Remove).await; }
 #[tokio::test]
 async fn lost_segment() { run(Scenario::Accept, Fault::Loss).await; }
 #[tokio::test]

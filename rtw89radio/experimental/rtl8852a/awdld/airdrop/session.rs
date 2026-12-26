@@ -165,10 +165,11 @@ async fn session(case: Case, secure: Option<tls::Scenario>, network: Option<netw
         max_receive_percent: 30, interface_index: 0, preserve_timestamps: false, original_media: false,
     }));
     let incoming = Incoming::new(Events::stdout(), settings.clone());
+    let interrupted = network.is_some_and(network::Fault::interrupts);
     let bytes: Vec<u8> = if network.is_some() {
         // Reproducible, poorly compressible data spans multiple TCP segments.
         use rand::{RngCore, SeedableRng};
-        let mut data = vec![0; 8193];
+        let mut data = vec![0; if interrupted { 49153 } else { 8193 }];
         rand::rngs::StdRng::seed_from_u64(8852).fill_bytes(&mut data);
         data
     } else {
@@ -188,15 +189,17 @@ async fn session(case: Case, secure: Option<tls::Scenario>, network: Option<netw
         );
     }
     assert!(!incoming.busy());
-    if case == Case::Accept {
+    if case == Case::Accept && !interrupted {
         let path = dest.join(NAME);
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
         std::fs::remove_file(path).unwrap();
     }
     assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 0);
     std::fs::remove_dir(dest).unwrap();
-    assert!(seen.feed(&link.dns(B, &service.response(false)).await, addr));
-    assert!(seen.devices(WAIT).is_empty());
+    if !interrupted {
+        assert!(seen.feed(&link.dns(B, &service.response(false)).await, addr));
+        assert!(seen.devices(WAIT).is_empty());
+    }
     link.close().await;
 }
 
