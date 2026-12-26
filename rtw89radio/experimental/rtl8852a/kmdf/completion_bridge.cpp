@@ -95,7 +95,7 @@ unsigned CompletionBridge::service(unsigned budget) {
       if (status == Status::inactive) fault();
     } else if (!pages_.pending(n.channel,n.page)) {
       auto offset = AxRingBytes(pool_.ringDepth) + (n.channel*pageCount_ + n.page)*2176u;
-      std::fill_n(shadow_.data()+offset,128,uint8_t{0});
+      std::fill_n(shadow_.data()+offset,2176,uint8_t{0});
     }
   }
   return handled;

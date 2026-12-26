@@ -81,6 +81,7 @@ else()
 endif()
 add_test(NAME ax.kmdf_completion COMMAND rtl8852a_completion_selftest)
 add_executable(rtl8852a_bringup_selftest bringup.cpp bringup_tests.cpp offline_link.cpp
+               kmdf/completion.c kmdf/completion_bridge.cpp kmdf/tx_path.c kmdf/virtual_tx.cpp
                kmdf/rx_path.c kmdf/queue_plan.c kmdf/common.c kmdf/pnp.c kmdf/session.c kmdf/frame.c
                firmware.cpp power.cpp buffers.cpp lifecycle.cpp rings.cpp
                descriptors.cpp txwd.cpp mailbox.cpp efuse.cpp tables.cpp rfk.cpp)
@@ -94,6 +95,7 @@ if(AX_WINAWDL_SOURCE OR AX_OWL_SOURCE OR AX_RADIOTAP_SOURCE)
 endif()
 add_test(NAME ax.awdl_link COMMAND rtl8852a_bringup_selftest --awdl)
 add_test(NAME ax.kmdf_rx COMMAND rtl8852a_bringup_selftest --kmdf-rx)
+add_test(NAME ax.kmdf_tx COMMAND rtl8852a_bringup_selftest --kmdf-tx)
 add_test(NAME ax.identity COMMAND rtl8852a_bringup_selftest --identity)
 add_test(NAME ax.compatibility COMMAND rtl8852a_bringup_selftest --compatibility)
 add_test(NAME ax.policy COMMAND ${CMAKE_COMMAND}

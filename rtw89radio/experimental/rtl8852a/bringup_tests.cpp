@@ -2,6 +2,7 @@
 #include "bringup.h"
 #include "fixtures.h"
 #include "offline_link.h"
+#include "kmdf/tx_fixture.h"
 #include <iostream>
 #include <fstream>
 #include <string_view>
@@ -439,6 +440,92 @@ Wire action_rx() {
   return packet;
 }
 
+void tx_path_tests() {
+  using axlab::rings::tx_fixture::Sender;
+  using axlab::rings::Outcome;
+  auto packet = action_rx();
+  Wire f(packet.begin()+16,packet.end());
+  Sender left(2), right(2);
+  auto cross = [&](Sender& sender, unsigned id) {
+    Rig receiver;
+    link::Offline radio(receiver.bus);
+    CHECK(radio.connect(receiver.s,149) && !radio.tx_allowed);
+    f[15] = static_cast<uint8_t>(id);
+    for (unsigned i=0; i<10; ++i) {
+      auto copy = sender.bridge.loopback(id,f);
+      CHECK(copy && *copy == f && copy->data() != f.data());
+      std::copy(copy->begin(),copy->end(),packet.begin()+16);
+      auto rx = std::get<link::Reception>(radio.receive(packet,149,-42));
+      CHECK(rx.schedule && rx.wire.size() == 142 &&
+            std::equal(copy->begin(),copy->end(),rx.wire.end()-120));
+      auto shadow = sender.bridge.shadow();
+      CHECK(std::all_of(shadow.begin(),shadow.end(),[](auto b){ return !b; }));
+    }
+    CHECK(radio.copied() == 10 && radio.disconnect() == Error::none);
+    CHECK(sender.bridge.stop() && AxPoolRelease(&sender.pool));
+    CHECK(!sender.bridge.loopback(id,f));
+  };
+  cross(left,1);
+  cross(right,7);
+  {
+    Sender probe;
+    auto& bridge = probe.bridge;
+    auto w = std::get<axlab::rings::Work>(bridge.submit(0,{120,0x35,0,0x104,0,0}));
+    AxNotice n{w.epoch,w.session,w.ticket.generation,0,w.ticket.index,w.page,AxReturnBd,{}};
+    Wire shadow(bridge.shadow().begin(),bridge.shadow().end());
+    auto stage = [&](AxNotice notice, size_t capacity, size_t size) {
+      return AxTxStage(&probe.pool,1,&notice,shadow.data(),capacity,f.data(),size);
+    };
+    auto stale = n;
+    ++stale.epoch;
+    CHECK(!stage(stale,shadow.size(),120) && !stage(n,shadow.size()-1,120));
+    CHECK(!stage(n,shadow.size(),119));
+    for (auto index : {AxRingSlot(3,0,n.index)+4,w.offset+48,w.offset+60}) {
+      shadow[index] ^= 1;
+      CHECK(!stage(n,shadow.size(),120));
+      shadow[index] ^= 1;
+    }
+    CHECK(std::equal(shadow.begin(),shadow.end(),bridge.shadow().begin()));
+    CHECK(stage(n,shadow.size(),120) && std::equal(f.begin(),f.end(),shadow.begin()+w.offset+128));
+    CHECK(bridge.notify(w,AxReport,std::array<uint8_t,4>{0x35,0,0,0}));
+    CHECK(bridge.notify(w,AxReturnBd) && bridge.service(2) == 2);
+    CHECK(bridge.stop() && AxPoolRelease(&probe.pool) && !stage(n,shadow.size(),120));
+  }
+  Wire data(80);
+  std::copy_n(f.begin(),24,data.begin());
+  data[0] = 8;
+  constexpr uint8_t dst[]{2,0,0,0,0,1};
+  constexpr uint8_t header[]{0xaa,0xaa,3,0,0x17,0xf2,8,0,3,4,0,0,0,0,0x86,0xdd,0x60};
+  std::copy_n(dst,6,data.begin()+4);
+  std::copy_n(header,17,data.begin()+24);
+  CHECK(AxTxEnvelope(7,data.data(),data.size()));
+  for (auto index : {4,24,39,40,45}) {
+    data[index] ^= 0x10;
+    CHECK(!AxTxEnvelope(7,data.data(),data.size()));
+    data[index] ^= 0x10;
+  }
+  Sender s;
+  auto& b = s.bridge;
+  CHECK(!b.loopback(1,f) && !b.loopback(7,{}) && !b.loopback(7,std::span(f).first(39)));
+  for (auto index : {0,1,10,16,22,27}) {
+    f[index] ^= 1;
+    CHECK(!b.loopback(7,f));
+    f[index] ^= 1;
+  }
+  f.resize(2049);
+  CHECK(!b.loopback(7,f) && !b.counts().released);
+  f.resize(2048);
+  CHECK(b.loopback(7,f) == f);
+  for (auto outcome : {Outcome::retry_limit,Outcome::lifetime,Outcome::macid_drop})
+    CHECK(!b.loopback(7,f,outcome));
+  CHECK(b.counts().released == 4 && b.counts().reports[0] == 1);
+  CHECK(!b.loopback(7,f,std::nullopt) && b.counts().overdue == 1);
+  CHECK(s.pool.state == AxQuarantine && !b.loopback(7,f) && !b.stop());
+  Sender gone;
+  AxPoolRemove(&gone.pool);
+  CHECK(!gone.bridge.loopback(7,f));
+}
+
 void rx_path_tests() {
   constexpr AxWindow raw{0x10000,0x1320,2}, translated{0x100000000,0x1320,2};
   AxPool pool{};
@@ -719,6 +806,10 @@ int main(int argc, char** argv) {
   (void)argv;
   try {
 #ifdef AX_PRIVATE_CLIENT
+    if (argc == 3 && std::string_view(argv[1]) == "--ax-virtual-tx") {
+      virtual_tx(argv[2]);
+      return 0;
+    }
     if (argc == 4 && std::string_view(argv[1]) == "--ax-private") {
       const auto raw = static_cast<uintptr_t>(std::strtoull(argv[2],nullptr,10));
       client_session(reinterpret_cast<HANDLE>(raw),argv[3]);
@@ -738,6 +829,7 @@ int main(int argc, char** argv) {
       preflight();
     }
     else if (argc == 2 && std::string_view(argv[1]) == "--awdl") link_tests();
+    else if (argc == 2 && std::string_view(argv[1]) == "--kmdf-tx") tx_path_tests();
     else if (argc == 2 && std::string_view(argv[1]) == "--kmdf-rx") rx_path_tests();
     else if (argc == 2 && std::string_view(argv[1]) == "--identity") identity_tests();
     else if (argc == 2 && std::string_view(argv[1]) == "--compatibility") compatibility_tests();

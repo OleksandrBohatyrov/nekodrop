@@ -13,6 +13,31 @@ void transfer(HANDLE endpoint, uint8_t* data, size_t count, bool writing) {
   }
 }
 
+void virtual_tx(std::string_view id) {
+  CHECK(id == "1" || id == "7" || id == "8");
+  auto input = GetStdHandle(STD_INPUT_HANDLE), output = GetStdHandle(STD_OUTPUT_HANDLE);
+  CHECK(GetFileType(input) == FILE_TYPE_PIPE && GetFileType(output) == FILE_TYPE_PIPE);
+  axlab::rings::tx_fixture::Sender sender(2);
+  for (unsigned count = 0;; ++count) {
+    uint16_t length = 0;
+    transfer(input,reinterpret_cast<uint8_t*>(&length),2,false);
+    if (!length) {
+      CHECK(count >= 2 && sender.bridge.counts().released == count);
+      CHECK(sender.bridge.stop() && AxPoolRelease(&sender.pool));
+      transfer(output,reinterpret_cast<uint8_t*>(&length),2,true);
+      return;
+    }
+    CHECK(count < 259 && length >= 40 && length <= 2048);
+    Wire frame(length);
+    transfer(input,frame.data(),length,false);
+    CHECK(frame[0] == (count < 2 ? 0xd0 : 8));
+    auto copy = sender.bridge.loopback(static_cast<unsigned>(id.front()-'0'),frame);
+    CHECK(copy && *copy == frame);
+    transfer(output,reinterpret_cast<uint8_t*>(&length),2,true);
+    transfer(output,copy->data(),copy->size(),true);
+  }
+}
+
 Wire read_command(HANDLE endpoint) {
   Wire wire(8);
   transfer(endpoint,wire.data(),wire.size(),false);

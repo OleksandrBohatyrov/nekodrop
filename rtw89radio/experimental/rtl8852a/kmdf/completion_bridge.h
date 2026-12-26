@@ -19,6 +19,8 @@ public:
   ~CompletionBridge();
   Status open(const void* file, uint64_t generation, unsigned depth, unsigned pages);
   Result<Work> submit(unsigned qsel, Tx tx);
+  std::optional<std::vector<uint8_t>> loopback(unsigned source, std::span<const uint8_t>,
+                                               std::optional<Outcome> outcome = Outcome::done);
   bool notify(const Work&, unsigned kind, std::span<const uint8_t> report = {});
   unsigned service(unsigned budget);
   Status timeout(const Work&);

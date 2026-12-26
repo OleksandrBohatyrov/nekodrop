@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #pragma once
 #include "queue_plan.h"
+#include <stddef.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -25,6 +26,9 @@ int AxWdCheck(const AxPool *pool, unsigned pages, const AxNotice *n,
               const uint8_t bd[8], const uint8_t wd[64], uint32_t *offset);
 int AxIrqPost(AxIrq *irq, const AxPool *pool, const AxNotice *n);
 int AxIrqTake(AxIrq *irq, const AxPool *pool, AxNotice *n);
+int AxTxEnvelope(unsigned source, const uint8_t *frame, size_t size);
+int AxTxStage(const AxPool *pool, unsigned pages, const AxNotice *n,
+              uint8_t *shadow, size_t capacity, const uint8_t *frame, size_t size);
 
 #ifdef __cplusplus
 }
